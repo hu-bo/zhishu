@@ -98,7 +98,7 @@ async function setup(overrides: { owner?: CollaborationOwner } = {}) {
     pool: {} as Pool,
     rag: null,
     owner,
-    images: new AiImages({} as Pool, config, null),
+    images: new AiImages({} as Database, config, null),
     drafts: {
       createDraftInTx: async () => {
         throw new Error("binding not exercised in acceptance test");

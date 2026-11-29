@@ -1,13 +1,18 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, isNotNull, sql } from "drizzle-orm";
 import { collectDocumentMentions, type DocumentContent } from "@zhishu/document-contracts";
 import type { Database } from "../../../database/index.js";
-import { documents, identityProfiles } from "../../../database/schema/index.js";
+import {
+  documentOutbox,
+  documentProjectionSnapshots,
+  documents,
+  identityProfiles,
+} from "../../../database/schema/index.js";
 import { DomainError } from "../../shared/domain-error.js";
 import { insertNotifications } from "../notifications/index.js";
 import { documentActionSql } from "../authorization/permissions.js";
 
 export async function recordBodyMentionNotifications(
-  db: Pick<Database, "execute" | "select" | "insert">,
+  db: Pick<Database, "select" | "insert">,
   input: {
     tenantId: string;
     documentId: string;
@@ -25,19 +30,38 @@ export async function recordBodyMentionNotifications(
   // its outbox payload or published snapshot in one statement, before superseding it.
   const previous =
     input.previousSeq === 0
-      ? { rows: [{ content: { type: "doc", content: [] } as DocumentContent }] }
-      : await db.execute<{ content: DocumentContent }>(sql`
-    select snapshot_content as content from document_outbox where tenant_id = ${input.tenantId}
-      and document_id = ${input.documentId} and generation_id = ${input.generationId}
-      and durable_seq = ${input.previousSeq} and snapshot_content is not null
-    union all select content from document_projection_snapshots where tenant_id = ${input.tenantId}
-      and document_id = ${input.documentId} and generation_id = ${input.generationId} and durable_seq = ${input.previousSeq}
-    limit 1
-  `);
-  if (!previous.rows[0])
+      ? [{ content: { type: "doc", content: [] } as DocumentContent }]
+      : await db
+          .select({ content: documentOutbox.snapshotContent })
+          .from(documentOutbox)
+          .where(
+            and(
+              eq(documentOutbox.tenantId, input.tenantId),
+              eq(documentOutbox.documentId, input.documentId),
+              eq(documentOutbox.generationId, input.generationId),
+              eq(documentOutbox.durableSeq, input.previousSeq),
+              isNotNull(documentOutbox.snapshotContent),
+            ),
+          )
+          .unionAll(
+            db
+              .select({ content: documentProjectionSnapshots.content })
+              .from(documentProjectionSnapshots)
+              .where(
+                and(
+                  eq(documentProjectionSnapshots.tenantId, input.tenantId),
+                  eq(documentProjectionSnapshots.documentId, input.documentId),
+                  eq(documentProjectionSnapshots.generationId, input.generationId),
+                  eq(documentProjectionSnapshots.durableSeq, input.previousSeq),
+                ),
+              ),
+          )
+          .limit(1);
+  const priorContent = previous[0]?.content;
+  if (!priorContent)
     throw new DomainError("CONFLICT", "正文保存基线暂不可用，请稍后重试；本机草稿已保留。");
   const known = new Set(
-    collectDocumentMentions(previous.rows[0].content).map((m) =>
+    collectDocumentMentions(priorContent).map((m) =>
       JSON.stringify([m.blockId, m.identityId]),
     ),
   );
@@ -61,7 +85,20 @@ export async function recordBodyMentionNotifications(
       and(
         eq(identityProfiles.tenantId, input.tenantId),
         inArray(identityProfiles.identityId, recipients),
-        sql`exists (select 1 from ${documents} where ${documents.id} = ${input.documentId} and ${documentActionSql({ tenantId: input.tenantId, identityId: identityProfiles.identityId }, "read")})`,
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(documents)
+            .where(
+              and(
+                eq(documents.id, input.documentId),
+                documentActionSql({
+                  tenantId: input.tenantId,
+                  identityId: identityProfiles.identityId,
+                }, "read"),
+              ),
+            ),
+        ),
       ),
     );
   // Imported or retained mentions may reference absent or revoked members. Keep

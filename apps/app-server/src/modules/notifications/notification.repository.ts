@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, isNull, lt, or, sql } from "drizzle-orm";
 import type { Database } from "../../../database/index.js";
 import { documents, identityProfiles, notifications } from "../../../database/schema/index.js";
 import type { Principal } from "../identity/identity.types.js";
@@ -15,17 +15,31 @@ export async function insertNotifications(
 }
 
 export async function documentRecipients(
-  db: Pick<Database, "execute">,
+  db: Pick<Database, "select">,
   tenantId: string,
   documentId: string,
 ) {
-  const rows = await db.execute<{ identity_id: string }>(sql`
-    select i.identity_id from identity_profiles i where i.tenant_id = ${tenantId} and exists (
-      select 1 from documents where documents.tenant_id = ${tenantId} and documents.id = ${documentId}
-      and ${documentActionSql({ tenantId, identityId: sql`i.identity_id` }, "read")}
-    )
-  `);
-  return rows.rows.map((r) => r.identity_id);
+  const rows = await db
+    .select({ identityId: identityProfiles.identityId })
+    .from(identityProfiles)
+    .where(
+      and(
+        eq(identityProfiles.tenantId, tenantId),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(documents)
+            .where(
+              and(
+                eq(documents.tenantId, tenantId),
+                eq(documents.id, documentId),
+                documentActionSql({ tenantId, identityId: identityProfiles.identityId }, "read"),
+              ),
+            ),
+        ),
+      ),
+    );
+  return rows.map((r) => r.identityId);
 }
 
 export class NotificationRepository {

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
-import type { Pool } from "pg";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import type { ImageJob } from "@zhishu/ai-plugins/contracts";
 import type { ImagePorts } from "@zhishu/ai-plugins/image";
+import type { Database } from "../../../database/index.js";
+import { aiImageJobs } from "../../../database/schema/index.js";
 import type { AppConfig } from "../../config.js";
 import { AssetObjectStorage } from "../assets/asset-storage.js";
 import type { Principal } from "../identity/identity.types.js";
@@ -17,11 +19,16 @@ interface ReadyMeta {
   height: number;
   mime: "image/png";
 }
+type JobRow = {
+  status: ImageJob["status"];
+  assetId: string | null;
+  providerResult: (ReadyMeta & Partial<BufferedPng>) | null;
+};
 
 /** Image jobs are external side effects: pending/unknown outcomes are never blindly replayed. */
 export class AiImages {
   constructor(
-    private pool: Pool,
+    private readonly db: Database,
     private config: AppConfig,
     private storage: AssetObjectStorage | null,
   ) {}
@@ -47,37 +54,35 @@ export class AiImages {
   } {
     const observed: ImageJob[] = [];
     const { principal, conversationId, runId } = ctx;
-    const rowFor = async (key: string) => {
-      const result = await this.pool.query<{
-        status: ImageJob["status"];
-        asset_id: string | null;
-        provider_result: (ReadyMeta & Partial<BufferedPng>) | null;
-      }>(
-        "select status,asset_id,provider_result from ai_image_jobs where id=$1 and conversation_id=$2",
-        [key, conversationId],
-      );
-      return result.rows[0];
+    const rowFor = async (key: string): Promise<JobRow | undefined> => {
+      const [row] = await this.db
+        .select({
+          status: aiImageJobs.status,
+          assetId: aiImageJobs.assetId,
+          providerResult: aiImageJobs.providerResult,
+        })
+        .from(aiImageJobs)
+        .where(and(eq(aiImageJobs.id, key), eq(aiImageJobs.conversationId, conversationId)))
+        .limit(1);
+      return row && { ...row, providerResult: row.providerResult as JobRow["providerResult"] };
     };
-    const jobFrom = (
-      key: string,
-      row: NonNullable<Awaited<ReturnType<typeof rowFor>>>,
-    ): ImageJob | undefined => {
-      if (row.status === "ready" && row.asset_id && row.provider_result)
+    const jobFrom = (key: string, row: JobRow): ImageJob | undefined => {
+      if (row.status === "ready" && row.assetId && row.providerResult)
         return {
           id: this.idFor(key.replace(/:\d+$/, "")),
           status: "ready",
           assets: [
             {
-              assetId: row.asset_id,
-              mime: row.provider_result.mime,
-              width: row.provider_result.width,
-              height: row.provider_result.height,
+              assetId: row.assetId,
+              mime: row.providerResult.mime,
+              width: row.providerResult.width,
+              height: row.providerResult.height,
             },
           ],
         };
       if (row.status === "ready") return;
       return {
-        id: row.asset_id ?? this.idFor(key),
+        id: row.assetId ?? this.idFor(key),
         status: row.status,
         ...(row.status === "failed" ? { code: "IMAGE_FAILED" } : {}),
       };
@@ -90,45 +95,52 @@ export class AiImages {
       save: async (key, job) => {
         observed.push(job);
         const toolCallId = key.slice(key.indexOf(":") + 1);
-        await this.pool.query(
-          `insert into ai_image_jobs(id,tenant_id,conversation_id,run_id,tool_call_id,status,asset_id,provider_result)
-           values($1,$2,$3,$4,$5,$6,$7,$8)
-           on conflict(id) do update set status=excluded.status,
-             asset_id=excluded.asset_id,
-             provider_result=coalesce(excluded.provider_result, ai_image_jobs.provider_result),
-             updated_at=now()`,
-          [
-            key,
-            principal.tenantId,
+        // The provider pipeline validates single PNG 1024x1024 before store; meta stays png.
+        const meta: ReadyMeta | null =
+          job.status === "ready"
+            ? { width: job.assets[0]!.width, height: job.assets[0]!.height, mime: "image/png" }
+            : null;
+        await this.db
+          .insert(aiImageJobs)
+          .values({
+            id: key,
+            tenantId: principal.tenantId,
             conversationId,
             runId,
-            toolCallId.slice(0, 160),
-            job.status,
-            job.status === "ready" ? job.assets[0].assetId : null,
-            // The provider pipeline validates single PNG 1024x1024 before store; meta stays png.
-            job.status === "ready"
-              ? JSON.stringify({
-                  width: job.assets[0].width,
-                  height: job.assets[0].height,
-                  mime: "image/png",
-                } satisfies ReadyMeta)
-              : null,
-          ],
-        );
+            toolCallId: toolCallId.slice(0, 160),
+            status: job.status,
+            assetId: job.status === "ready" ? job.assets[0]!.assetId : null,
+            providerResult: meta,
+          })
+          .onConflictDoUpdate({
+            target: aiImageJobs.id,
+            set: {
+              status: job.status,
+              assetId: job.status === "ready" ? job.assets[0]!.assetId : null,
+              providerResult: sql`coalesce(${meta}, ${aiImageJobs.providerResult})`,
+              updatedAt: new Date(),
+            },
+          });
       },
       reserve: async (key, signal) => {
         signal.throwIfAborted();
-        const count = await this.pool.query<{ count: string }>(
-          "select count(*) from ai_image_jobs where conversation_id=$1",
-          [conversationId],
-        );
-        if (Number(count.rows[0]?.count) >= 2)
+        const [counted] = await this.db
+          .select({ n: count() })
+          .from(aiImageJobs)
+          .where(eq(aiImageJobs.conversationId, conversationId));
+        if (Number(counted?.n ?? 0) >= 2)
           throw new DomainError("RESOURCE_LIMIT", "本次对话的图片额度已用完");
-        const unsettled = await this.pool.query(
-          "select 1 from ai_image_jobs where conversation_id=$1 and status in ('unknown','pending') limit 1",
-          [conversationId],
-        );
-        if (unsettled.rowCount)
+        const [unsettled] = await this.db
+          .select({ id: aiImageJobs.id })
+          .from(aiImageJobs)
+          .where(
+            and(
+              eq(aiImageJobs.conversationId, conversationId),
+              inArray(aiImageJobs.status, ["unknown", "pending"]),
+            ),
+          )
+          .limit(1);
+        if (unsettled)
           throw new DomainError("CONFLICT", "原图片任务结果尚未确认，请先查询或重试保存");
         void key;
       },
@@ -180,19 +192,30 @@ export class AiImages {
                 height = png.readUInt32BE(20);
               if (width !== 1024 || height !== 1024) throw new Error("INVALID_IMAGE_DIMENSIONS");
               const buffered: BufferedPng = { base64, width, height };
-              await this.pool.query(
-                "update ai_image_jobs set provider_result=$3,updated_at=now() where id=$1 and conversation_id=$2",
-                [input.idempotencyKey, conversationId, JSON.stringify(buffered)],
-              );
+              await this.db
+                .update(aiImageJobs)
+                .set({ providerResult: buffered, updatedAt: new Date() })
+                .where(
+                  and(
+                    eq(aiImageJobs.id, input.idempotencyKey),
+                    eq(aiImageJobs.conversationId, conversationId),
+                  ),
+                );
               return { jobId };
             },
             poll: async (jobId, signal) => {
-              const result = await this.pool.query<{ provider_result: BufferedPng | null }>(
-                "select provider_result from ai_image_jobs where conversation_id=$1 and id=$2",
-                [conversationId, jobId],
-              );
+              const [row] = await this.db
+                .select({ providerResult: aiImageJobs.providerResult })
+                .from(aiImageJobs)
+                .where(
+                  and(
+                    eq(aiImageJobs.conversationId, conversationId),
+                    eq(aiImageJobs.id, jobId),
+                  ),
+                )
+                .limit(1);
               void signal;
-              const buffered = result.rows[0]?.provider_result;
+              const buffered = row?.providerResult as BufferedPng | null;
               if (!buffered?.base64)
                 throw new DomainError("CONFLICT", "图片外部结果未确认，不能重复生成");
               return {
@@ -234,32 +257,34 @@ export class AiImages {
     tenantId: string,
     conversationId: string,
   ): Promise<{ key: string; runId: string; job: ImageJob }[]> {
-    const rows = await this.pool.query<{
-      id: string;
-      run_id: string;
-      status: ImageJob["status"];
-      asset_id: string | null;
-      provider_result: (ReadyMeta & Partial<BufferedPng>) | null;
-    }>(
-      `select id,run_id,status,asset_id,provider_result from ai_image_jobs
-       where tenant_id=$1 and conversation_id=$2 order by updated_at limit 20`,
-      [tenantId, conversationId],
-    );
-    return rows.rows.flatMap<{ key: string; runId: string; job: ImageJob }>((r) => {
-      if (r.status === "ready" && r.asset_id && r.provider_result)
+    const rows = await this.db
+      .select({
+        id: aiImageJobs.id,
+        runId: aiImageJobs.runId,
+        status: aiImageJobs.status,
+        assetId: aiImageJobs.assetId,
+        providerResult: aiImageJobs.providerResult,
+      })
+      .from(aiImageJobs)
+      .where(and(eq(aiImageJobs.tenantId, tenantId), eq(aiImageJobs.conversationId, conversationId)))
+      .orderBy(asc(aiImageJobs.updatedAt))
+      .limit(20);
+    return rows.flatMap<{ key: string; runId: string; job: ImageJob }>((r) => {
+      const result = r.providerResult as JobRow["providerResult"];
+      if (r.status === "ready" && r.assetId && result)
         return [
           {
             key: r.id,
-            runId: r.run_id,
+            runId: r.runId,
             job: {
               id: this.idFor(r.id.replace(/:\d+$/, "")),
               status: "ready" as const,
               assets: [
                 {
-                  assetId: r.asset_id,
-                  mime: r.provider_result.mime,
-                  width: r.provider_result.width,
-                  height: r.provider_result.height,
+                  assetId: r.assetId,
+                  mime: result.mime,
+                  width: result.width,
+                  height: result.height,
                 },
               ],
             } satisfies ImageJob,
@@ -268,7 +293,7 @@ export class AiImages {
       return [
         {
           key: r.id,
-          runId: r.run_id,
+          runId: r.runId,
           job: {
             id: this.idFor(r.id.replace(/:\d+$/, "")),
             status: r.status === "ready" ? "unknown" : r.status,
@@ -280,17 +305,14 @@ export class AiImages {
 
   /** Re-delivers only object storage for an already fetched provider result; never regenerates. */
   async refresh(principal: Principal, conversationId: string, jobKey: string) {
-    const result = await this.pool.query<{
-      status: ImageJob["status"];
-      provider_result: BufferedPng | null;
-    }>("select status,provider_result from ai_image_jobs where id=$1 and conversation_id=$2", [
-      jobKey,
-      conversationId,
-    ]);
-    const row = result.rows[0];
+    const [row] = await this.db
+      .select({ status: aiImageJobs.status, providerResult: aiImageJobs.providerResult })
+      .from(aiImageJobs)
+      .where(and(eq(aiImageJobs.id, jobKey), eq(aiImageJobs.conversationId, conversationId)))
+      .limit(1);
     if (!row) throw new DomainError("NOT_FOUND", "图片任务不可访问");
-    if (row.status !== "pending" || !row.provider_result) return { status: row.status } as const;
-    const buffered = row.provider_result;
+    if (row.status !== "pending" || !row.providerResult) return { status: row.status } as const;
+    const buffered = row.providerResult as BufferedPng;
     if (!this.storage) throw new DomainError("SERVICE_UNAVAILABLE", "私有存储不可用");
     const assetId = this.idFor(jobKey.replace(/:\d+$/, ""));
     await this.storage.put({
@@ -299,26 +321,31 @@ export class AiImages {
       mediaType: "image/png",
       sha256: createHash("sha256").update(buffered.base64).digest("hex"),
     });
-    await this.pool.query(
-      "update ai_image_jobs set status='ready',asset_id=$3,provider_result=$4,updated_at=now() where id=$1 and conversation_id=$2",
-      [
-        jobKey,
-        conversationId,
+    await this.db
+      .update(aiImageJobs)
+      .set({
+        status: "ready",
         assetId,
-        JSON.stringify({ width: buffered.width, height: buffered.height, mime: "image/png" }),
-      ],
-    );
+        providerResult: { width: buffered.width, height: buffered.height, mime: "image/png" } satisfies ReadyMeta,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(aiImageJobs.id, jobKey), eq(aiImageJobs.conversationId, conversationId)));
     return { status: "ready" as const, assetId };
   }
 
   async access(principal: Principal, conversationId: string, assetId: string) {
-    const row = await this.pool.query<{ asset_id: string | null; status: string }>(
-      `select asset_id,status from ai_image_jobs
-       where conversation_id=$2 and asset_id=$3 and tenant_id=$1`,
-      [principal.tenantId, conversationId, assetId],
-    );
-    const found = row.rows[0];
-    if (!found || found.status !== "ready" || !this.storage)
+    const [row] = await this.db
+      .select({ assetId: aiImageJobs.assetId, status: aiImageJobs.status })
+      .from(aiImageJobs)
+      .where(
+        and(
+          eq(aiImageJobs.conversationId, conversationId),
+          eq(aiImageJobs.assetId, assetId),
+          eq(aiImageJobs.tenantId, principal.tenantId),
+        ),
+      )
+      .limit(1);
+    if (!row || row.status !== "ready" || !this.storage)
       throw new DomainError("NOT_FOUND", "图片不可访问");
     return this.storage.createReadUrl({
       objectKey: this.objectKey(principal, conversationId, assetId),
@@ -330,13 +357,12 @@ export class AiImages {
 
   /** Conversation deletion must also drop job rows (module-owned GC hook). */
   async purgeConversation(
-    tx: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+    tx: Pick<Database, "delete">,
     tenantId: string,
     conversationId: string,
   ) {
-    await tx.query("delete from ai_image_jobs where tenant_id=$1 and conversation_id=$2", [
-      tenantId,
-      conversationId,
-    ]);
+    await tx
+      .delete(aiImageJobs)
+      .where(and(eq(aiImageJobs.tenantId, tenantId), eq(aiImageJobs.conversationId, conversationId)));
   }
 }

@@ -62,7 +62,7 @@ export function assembleAiSystems(
     options.ragStub ??
     (ragClients
       ? new RagService(
-          new RagRepository(app.dbPool),
+          new RagRepository(app.db),
           documentAccess,
           app.db,
           ragClients,
@@ -92,7 +92,7 @@ export function assembleAiSystems(
     pool: assistantPool,
     rag,
     owner: options.collaborationOwner,
-    images: new AiImages(assistantPool, config, imageStorage),
+    images: new AiImages(app.db, config, imageStorage),
     drafts: documents,
     config,
     log,

@@ -1,6 +1,28 @@
 import { randomUUID } from "node:crypto";
-import type { Pool } from "pg";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQLWrapper,
+} from "drizzle-orm";
 import type { DocumentContent, DocumentSnapshot } from "@zhishu/document-contracts";
+import type { Database } from "../../../database/index.js";
+import {
+  documentGenerations,
+  documentIndexes,
+  documentProjectionSnapshots,
+  documents,
+} from "../../../database/schema/index.js";
 
 export interface IndexJob {
   tenantId: string;
@@ -27,109 +49,310 @@ export interface PublishedIndex {
   chunkCount: number;
   lastErrorCode: string | null;
 }
+
+/** PostgreSQL has no drizzle operator for `IS DISTINCT FROM` (null-safe inequality). */
+const distinctFrom = (a: SQLWrapper, b: SQLWrapper) => sql`${a} is distinct from ${b}`;
+const durableSeqAsText = distinctFrom(
+  documentIndexes.durableSeq,
+  sql`${documentGenerations.durableSeq}::text`,
+);
+
 export class RagRepository {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly db: Database) {}
+
+  /**
+   * Discover one dirty durable projection and take the lease. Edits are debounced: the content
+   * branch only becomes claimable once the latest projection has stayed quiet for the window,
+   * with the updated_at cap rescuing continuously edited documents. Deletions skip the window;
+   * vector removal costs nothing and must be prompt.
+   */
   async claim(
     fingerprint: string,
     leaseMs: number,
     quietMs: number,
     maxWaitMs: number,
   ): Promise<IndexJob | undefined> {
-    // Discover dirty durable projections without competing with the document outbox consumer.
-    // Edits are debounced: the content branch only becomes claimable once the latest projection
-    // has stayed quiet for the window, with the updated_at cap rescuing continuously edited
-    // documents. Deletions skip the window; vector removal costs nothing and must be prompt.
-    await this.pool.query(`insert into document_indexes (tenant_id, document_id)
-      select d.tenant_id, d.id from documents d where d.status = 'active'
-      and not exists (select 1 from document_indexes i where i.tenant_id=d.tenant_id and i.document_id=d.id)
-      limit 100 on conflict do nothing`);
+    // Register active documents without competing with the document outbox consumer.
+    await this.db
+      .insert(documentIndexes)
+      .select((qb) =>
+        qb
+          .select({ tenantId: documents.tenantId, documentId: documents.id })
+          .from(documents)
+          .where(
+            and(
+              eq(documents.status, "active"),
+              notExists(
+                qb
+                  .select({ one: sql`1` })
+                  .from(documentIndexes)
+                  .where(
+                    and(
+                      eq(documentIndexes.tenantId, documents.tenantId),
+                      eq(documentIndexes.documentId, documents.id),
+                    ),
+                  ),
+              ),
+            ),
+          )
+          .limit(100),
+      )
+      .onConflictDoNothing();
+
     const leaseToken = randomUUID();
-    const result = await this.pool.query<IndexJob>(
-      `with candidate as (
-      select i.tenant_id, i.document_id from document_indexes i
-      left join documents d on d.tenant_id=i.tenant_id and d.id=i.document_id
-      left join document_generations g on g.document_id=d.id and g.status='active'
-      left join document_projection_snapshots p on p.tenant_id=d.tenant_id and p.document_id=d.id and p.generation_id=g.id
-      where (i.lease_until is null or i.lease_until < now())
-      and (i.available_at <= now() or (i.last_error_code='DOCUMENT_REMOVED' and d.status='active'))
-      and (d.id is null or d.status <> 'active' or (p.durable_seq=g.durable_seq and (
-        i.active_index_version is null or i.generation_id is distinct from g.id
-        or i.durable_seq is distinct from g.durable_seq::text or i.metadata_revision is distinct from d.metadata_revision
-        or i.config_fingerprint is distinct from $1)
-         and (p.projected_at < now() - $4 * interval '1 millisecond'
-           or i.updated_at < now() - $5 * interval '1 millisecond')))
-      order by i.available_at, i.updated_at limit 1 for update of i skip locked
-    ), claimed as (
-      update document_indexes i set lease_token=$2, lease_until=now()+$3*interval '1 millisecond', updated_at=now()
-      from candidate c where i.tenant_id=c.tenant_id and i.document_id=c.document_id returning i.*
-    ) select i.tenant_id as "tenantId", i.document_id as "documentId", i.lease_token as "leaseToken",
-      case when d.status='active' then d.workspace_id else null end as "workspaceId",
-      case when d.status='active' then d.title else null end as "documentTitle",
-      g.id as "generationId", g.durable_seq::text as "durableSeq", d.metadata_revision as "metadataRevision",
-      g.schema_version as "schemaVersion", p.snapshot_revision as "snapshotRevision", g.extensions, p.content
-      from claimed i left join documents d on d.tenant_id=i.tenant_id and d.id=i.document_id
-      left join document_generations g on g.document_id=d.id and g.status='active'
-      left join document_projection_snapshots p on p.tenant_id=d.tenant_id and p.document_id=d.id and p.generation_id=g.id`,
-      [fingerprint, leaseToken, leaseMs, quietMs, maxWaitMs],
+    const now = new Date();
+    // Select-then-update is safe: the row lock held by FOR UPDATE keeps the lease exclusive
+    // until commit, and only the lease holder mutates the row afterwards.
+    const candidate = await this.db.transaction((tx) =>
+      this.takeLease(tx, fingerprint, leaseToken, leaseMs, quietMs, maxWaitMs, now),
     );
-    return result.rows[0];
+    if (!candidate) return;
+
+    // Mirror the published projection onto the job: fields of removed or non-active documents
+    // disappear exactly like the previous `case when d.status='active'` projections did.
+    const active = candidate.docStatus === "active";
+    // The claimable condition guarantees the active generation and its snapshot exist while the
+    // document is active; removed-document jobs never consume these fields in the service.
+    return {
+      tenantId: candidate.tenantId,
+      documentId: candidate.documentId,
+      workspaceId: active ? candidate.workspaceId : null,
+      documentTitle: active ? candidate.docTitle : null,
+      leaseToken,
+      generationId: candidate.generationId,
+      durableSeq: candidate.generationDurableSeq === null ? null : String(candidate.generationDurableSeq),
+      metadataRevision: candidate.docMetadataRevision,
+      schemaVersion: candidate.schemaVersion as number,
+      snapshotRevision: candidate.snapshotRevision as number,
+      extensions: candidate.extensions ?? [],
+      content: candidate.content as DocumentContent,
+    };
   }
+
+  private async takeLease(
+    tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
+    fingerprint: string,
+    leaseToken: string,
+    leaseMs: number,
+    quietMs: number,
+    maxWaitMs: number,
+    now: Date,
+  ) {
+    const [candidate] = await tx
+      .select({
+        tenantId: documentIndexes.tenantId,
+        documentId: documentIndexes.documentId,
+        docStatus: documents.status,
+        workspaceId: documents.workspaceId,
+        docTitle: documents.title,
+        docMetadataRevision: documents.metadataRevision,
+        generationId: documentGenerations.id,
+        generationDurableSeq: documentGenerations.durableSeq,
+        schemaVersion: documentGenerations.schemaVersion,
+        extensions: documentGenerations.extensions,
+        snapshotRevision: documentProjectionSnapshots.snapshotRevision,
+        content: documentProjectionSnapshots.content,
+      })
+      .from(documentIndexes)
+      .leftJoin(
+        documents,
+        and(
+          eq(documents.tenantId, documentIndexes.tenantId),
+          eq(documents.id, documentIndexes.documentId),
+        ),
+      )
+      .leftJoin(
+        documentGenerations,
+        and(
+          eq(documentGenerations.documentId, documents.id),
+          eq(documentGenerations.status, "active"),
+        ),
+      )
+      .leftJoin(
+        documentProjectionSnapshots,
+        and(
+          eq(documentProjectionSnapshots.tenantId, documents.tenantId),
+          eq(documentProjectionSnapshots.documentId, documents.id),
+          eq(documentProjectionSnapshots.generationId, documentGenerations.id),
+        ),
+      )
+      .where(
+        and(
+          or(isNull(documentIndexes.leaseUntil), lt(documentIndexes.leaseUntil, now)),
+          or(
+            lte(documentIndexes.availableAt, now),
+            and(
+              eq(documentIndexes.lastErrorCode, "DOCUMENT_REMOVED"),
+              eq(documents.status, "active"),
+            ),
+          ),
+          or(
+            isNull(documents.id),
+            ne(documents.status, "active"),
+            and(
+              eq(documentProjectionSnapshots.durableSeq, documentGenerations.durableSeq),
+              or(
+                isNull(documentIndexes.activeIndexVersion),
+                distinctFrom(documentIndexes.generationId, documentGenerations.id),
+                durableSeqAsText,
+                distinctFrom(documentIndexes.metadataRevision, documents.metadataRevision),
+                distinctFrom(documentIndexes.configFingerprint, sql`${fingerprint}`),
+              ),
+              or(
+                lt(documentProjectionSnapshots.projectedAt, new Date(now.getTime() - quietMs)),
+                lt(documentIndexes.updatedAt, new Date(now.getTime() - maxWaitMs)),
+              ),
+            ),
+          ),
+        ),
+      )
+      .orderBy(asc(documentIndexes.availableAt), asc(documentIndexes.updatedAt))
+      .limit(1)
+      .for("update", { of: documentIndexes, skipLocked: true });
+    if (!candidate) return;
+
+    await tx
+      .update(documentIndexes)
+      .set({ leaseToken, leaseUntil: new Date(now.getTime() + leaseMs), updatedAt: now })
+      .where(
+        and(
+          eq(documentIndexes.tenantId, candidate.tenantId),
+          eq(documentIndexes.documentId, candidate.documentId),
+        ),
+      );
+    return candidate;
+  }
+
   async publish(
     job: IndexJob,
     fingerprint: string,
     summary: { snapshotId: string; chunkCount: number },
   ) {
-    const result = await this.pool.query(
-      `update document_indexes i set active_index_version=$3,
-      generation_id=$4, durable_seq=$5, metadata_revision=$6, config_fingerprint=$7,
-      snapshot_id=$8, chunk_count=$9, lease_token=null, lease_until=null, attempts=0,
-      last_error_code=null, available_at=now(), updated_at=now()
-      where i.tenant_id=$1 and i.document_id=$2 and i.lease_token=$3 and i.lease_until > now()
-      and exists (select 1 from documents d join document_generations g on g.document_id=d.id and g.status='active'
-        where d.tenant_id=$1 and d.id=$2 and d.status='active' and d.workspace_id=$10
-        and g.id=$4 and g.durable_seq::text=$5 and d.metadata_revision=$6)`,
-      [
-        job.tenantId,
-        job.documentId,
-        job.leaseToken,
-        job.generationId,
-        job.durableSeq,
-        job.metadataRevision,
-        fingerprint,
-        summary.snapshotId,
-        summary.chunkCount,
-        job.workspaceId,
-      ],
-    );
-    return result.rowCount === 1;
+    // Without a live lease snapshot the publish condition can never match (SQL NULL comparisons).
+    if (
+      job.workspaceId === null ||
+      job.generationId === null ||
+      job.durableSeq === null ||
+      job.metadataRevision === null
+    )
+      return false;
+    const now = new Date();
+    const [row] = await this.db
+      .update(documentIndexes)
+      .set({
+        activeIndexVersion: job.leaseToken,
+        generationId: job.generationId,
+        durableSeq: job.durableSeq,
+        metadataRevision: job.metadataRevision,
+        configFingerprint: fingerprint,
+        snapshotId: summary.snapshotId,
+        chunkCount: summary.chunkCount,
+        leaseToken: null,
+        leaseUntil: null,
+        attempts: 0,
+        lastErrorCode: null,
+        availableAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(documentIndexes.tenantId, job.tenantId),
+          eq(documentIndexes.documentId, job.documentId),
+          eq(documentIndexes.leaseToken, job.leaseToken),
+          gt(documentIndexes.leaseUntil, now),
+          // Publish only while the lease snapshot is still the active durable projection of an
+          // owned document; late publishes of moved or re-modeled content are rejected.
+          exists(
+            this.db
+              .select({ one: sql`1` })
+              .from(documents)
+              .innerJoin(
+                documentGenerations,
+                and(
+                  eq(documentGenerations.documentId, documents.id),
+                  eq(documentGenerations.status, "active"),
+                ),
+              )
+              .where(
+                and(
+                  eq(documents.tenantId, job.tenantId),
+                  eq(documents.id, job.documentId),
+                  eq(documents.status, "active"),
+                  eq(documents.workspaceId, job.workspaceId),
+                  eq(documentGenerations.id, job.generationId),
+                  eq(sql`${documentGenerations.durableSeq}::text`, job.durableSeq),
+                  eq(documents.metadataRevision, job.metadataRevision),
+                ),
+              ),
+          ),
+        ),
+      )
+      .returning({ documentId: documentIndexes.documentId });
+    return Boolean(row);
   }
+
   async release(job: IndexJob, error: string | null, removed = false) {
-    await this.pool.query(
-      `update document_indexes set lease_token=null, lease_until=null,
-      active_index_version=case when $5 then null else active_index_version end,
-      attempts=case when $4::text is null then 0 else least(attempts+1,10) end, last_error_code=$4,
-      available_at=now()+(case when $5 then 60000 when $4::text is null then 0 else least(300000,1000*power(2,least(attempts,8))) end)*interval '1 millisecond', updated_at=now()
-      where tenant_id=$1 and document_id=$2 and lease_token=$3`,
-      [job.tenantId, job.documentId, job.leaseToken, error, removed],
+    const now = new Date();
+    const pk = and(
+      eq(documentIndexes.tenantId, job.tenantId),
+      eq(documentIndexes.documentId, job.documentId),
     );
+    // Read attempts first: the retry delay is exponential on the persisted attempt count.
+    const [current] = await this.db
+      .select({ attempts: documentIndexes.attempts })
+      .from(documentIndexes)
+      .where(and(pk, eq(documentIndexes.leaseToken, job.leaseToken)))
+      .limit(1);
+    if (!current) return;
+    const delayMs = removed
+      ? 60_000
+      : error === null
+        ? 0
+        : Math.min(300_000, 1_000 * 2 ** Math.min(current.attempts, 8));
+    await this.db
+      .update(documentIndexes)
+      .set({
+        leaseToken: null,
+        leaseUntil: null,
+        attempts: error === null ? 0 : Math.min(current.attempts + 1, 10),
+        lastErrorCode: error,
+        availableAt: new Date(now.getTime() + delayMs),
+        updatedAt: now,
+        ...(removed ? { activeIndexVersion: null } : {}),
+      })
+      .where(and(pk, eq(documentIndexes.leaseToken, job.leaseToken)));
   }
+
   async protectedVersions(tenantId: string, documentId: string) {
-    const result = await this.pool.query<{ version: string | null }>(
-      `select active_index_version::text as version from document_indexes where tenant_id=$1 and document_id=$2
-      union select lease_token::text from document_indexes where tenant_id=$1 and document_id=$2`,
-      [tenantId, documentId],
-    );
-    return result.rows.flatMap((r) => (r.version ? [r.version] : []));
+    const [row] = await this.db
+      .select({
+        activeIndexVersion: documentIndexes.activeIndexVersion,
+        leaseToken: documentIndexes.leaseToken,
+      })
+      .from(documentIndexes)
+      .where(and(eq(documentIndexes.tenantId, tenantId), eq(documentIndexes.documentId, documentId)))
+      .limit(1);
+    if (!row) return [];
+    return [
+      ...new Set([row.activeIndexVersion, row.leaseToken].filter((v): v is string => v !== null)),
+    ];
   }
+
   async indexes(tenantId: string, ids: readonly string[]): Promise<PublishedIndex[]> {
     if (!ids.length) return [];
-    const result = await this.pool.query<PublishedIndex>(
-      `select document_id as "documentId", active_index_version as "activeIndexVersion",
-      generation_id as "generationId", durable_seq as "durableSeq", metadata_revision as "metadataRevision",
-      config_fingerprint as "configFingerprint", snapshot_id as "snapshotId", chunk_count as "chunkCount", last_error_code as "lastErrorCode"
-      from document_indexes where tenant_id=$1 and document_id=any($2::text[])`,
-      [tenantId, ids],
-    );
-    return result.rows;
+    return this.db
+      .select({
+        documentId: documentIndexes.documentId,
+        activeIndexVersion: documentIndexes.activeIndexVersion,
+        generationId: documentIndexes.generationId,
+        durableSeq: documentIndexes.durableSeq,
+        metadataRevision: documentIndexes.metadataRevision,
+        configFingerprint: documentIndexes.configFingerprint,
+        snapshotId: documentIndexes.snapshotId,
+        chunkCount: documentIndexes.chunkCount,
+        lastErrorCode: documentIndexes.lastErrorCode,
+      })
+      .from(documentIndexes)
+      .where(and(eq(documentIndexes.tenantId, tenantId), inArray(documentIndexes.documentId, [...ids])));
   }
 }

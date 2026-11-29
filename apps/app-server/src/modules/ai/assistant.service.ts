@@ -30,7 +30,7 @@ import {
   type OperationBatch,
   type StructureReceipt,
 } from "@zhishu/document-contracts";
-import { documents, identityProfiles } from "../../../database/schema/index.js";
+import { aiSessions, documents, identityProfiles } from "../../../database/schema/index.js";
 
 /** Inline content of a paragraph/heading block; shared by proposal and draft citation linking. */
 type InlineContent = NonNullable<Extract<DocumentBlock, { type: "paragraph" }>["content"]>;
@@ -1494,15 +1494,17 @@ export class AssistantService {
     const existing = this.sessions.get(nativeSessionId);
     if (existing) return existing;
     const runtime = await this.initRuntime();
-    const persisted = await this.deps.pool.query("select 1 from ai_sessions where id=$1", [
-      nativeSessionId,
-    ]);
+    const [persistedRow] = await this.deps.db
+      .select({ id: aiSessions.id })
+      .from(aiSessions)
+      .where(eq(aiSessions.id, nativeSessionId))
+      .limit(1);
     const pending = runtime
       .attach({
         conversationId: conversation.id,
         contextRevision: revision,
         nativeSessionId,
-        restore: !!persisted.rowCount,
+        restore: Boolean(persistedRow),
         plugins,
       })
       .catch((error: unknown) => {
@@ -1645,10 +1647,10 @@ export class AssistantService {
       this.activeRuns.delete(run.id);
       this.turnStates.delete(conversation.id);
       this.previews.delete(run.id);
-      await this.deps.pool
-        .query("update ai_sessions set updated_at=now() where id=$1", [
-          nativeSessionIdFor(conversation.id, conversation.contextRevision),
-        ])
+      await this.deps.db
+        .update(aiSessions)
+        .set({ updatedAt: new Date() })
+        .where(eq(aiSessions.id, nativeSessionIdFor(conversation.id, conversation.contextRevision)))
         .catch((error: unknown) => {
           this.deps.log("assistant_session_touch_failed", {
             runId: run.id,

@@ -1718,16 +1718,29 @@ export class DocumentRepository {
         });
       }
       if (targetDurableSeq > 0) {
-        await tx.execute(sql`
-          INSERT INTO asset_references
-            (tenant_id, document_id, generation_id, durable_seq, asset_id, block_id)
-          SELECT tenant_id, document_id, ${nextGenerationId}, durable_seq, asset_id, block_id
-          FROM asset_references
-          WHERE tenant_id = ${input.tenantId}
-            AND document_id = ${input.documentId}
-            AND generation_id = ${version.generationId}
-            AND durable_seq = ${version.durableSeq}
-        `);
+        // Copy the previous generation's asset rows onto the restored generation; a plain
+        // select-then-insert keeps the columns typed instead of a hand-written INSERT..SELECT.
+        const refs = await tx
+          .select({
+            tenantId: assetReferences.tenantId,
+            documentId: assetReferences.documentId,
+            durableSeq: assetReferences.durableSeq,
+            assetId: assetReferences.assetId,
+            blockId: assetReferences.blockId,
+          })
+          .from(assetReferences)
+          .where(
+            and(
+              eq(assetReferences.tenantId, input.tenantId),
+              eq(assetReferences.documentId, input.documentId),
+              eq(assetReferences.generationId, version.generationId),
+              eq(assetReferences.durableSeq, version.durableSeq),
+            ),
+          );
+        if (refs.length)
+          await tx
+            .insert(assetReferences)
+            .values(refs.map((ref) => ({ ...ref, generationId: nextGenerationId })));
       }
       const updatedAt = new Date();
       await tx
