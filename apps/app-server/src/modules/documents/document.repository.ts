@@ -1,9 +1,5 @@
 import { stableJsonStringify } from "../../shared/stable-json.js";
-import { summarizeDocumentContent, type DocumentAssetReference } from "./document-content.js";
-import {
-  insertProjectionOutbox,
-  insertEmptyProjectionSnapshot,
-} from "./document-projection.repository.js";
+import { inspectDocumentContent, type DocumentAssetReference } from "./document-content.js";
 import { lockKnowledgeTree, readKnowledgeTree } from "../../shared/knowledge-transaction.js";
 import {
   accessRoles,
@@ -41,10 +37,8 @@ import {
   resourceAcl,
   identityProfiles,
   documentFavorites,
-  documentGenerationCheckpoints,
   documentGenerations,
   documentMigrationSnapshots,
-  documentProjectionSnapshots,
   documentRecents,
   documentVersions,
   documents,
@@ -59,6 +53,17 @@ import {
   type DocumentContent,
 } from "@zhishu/document-contracts";
 const validPermissionActions = new Set<string>(permissionActions);
+
+const versionMetadataColumns = {
+  id: documentVersions.id,
+  documentId: documentVersions.documentId,
+  generationId: documentVersions.generationId,
+  name: documentVersions.name,
+  kind: documentVersions.kind,
+  durableSeq: documentVersions.durableSeq,
+  createdBy: documentVersions.createdBy,
+  createdAt: documentVersions.createdAt,
+};
 
 function assetReferencesMatchReadyAssets(
   references: readonly DocumentAssetReference[],
@@ -117,7 +122,6 @@ async function insertDocumentAudit(
     tenantId: input.tenantId,
     actorIdentityId: input.actorIdentityId,
     action: input.action,
-    resourceType: "document",
     resourceId: input.resourceId,
     generationId: input.generationId ?? null,
     requestId: input.requestId ?? null,
@@ -655,8 +659,14 @@ export class DocumentRepository {
           schemaVersion: template?.schemaVersion ?? CURRENT_DOCUMENT_SCHEMA_VERSION,
           extensions: template?.extensions ?? [],
           durableSeq: initialUpdate ? 1 : 0,
+          content: initialUpdate?.content ?? { type: "doc", content: [] },
         })
-        .returning();
+        .returning({
+          id: documentGenerations.id,
+          schemaVersion: documentGenerations.schemaVersion,
+          extensions: documentGenerations.extensions,
+          durableSeq: documentGenerations.durableSeq,
+        });
       if (!generation) throw new Error("Generation insert returned no row");
 
       await insertDocumentAudit(tx, {
@@ -670,7 +680,7 @@ export class DocumentRepository {
           ? {
               details: {
                 schemaVersion: generation.schemaVersion,
-                blockCount: summarizeDocumentContent(initialUpdate.content).blockCount,
+                blockCount: inspectDocumentContent(initialUpdate.content).blockCount,
                 ...(migrationReport ? { migration: migrationReport } : {}),
                 ...(migrationPersistence ? { migrationId: migrationPersistence.migrationId } : {}),
               },
@@ -691,21 +701,6 @@ export class DocumentRepository {
           updateBytes: Buffer.from(initialUpdate.updateBytes),
           durableSeq: 1,
           createdBy: ownerId,
-        });
-        await insertProjectionOutbox(tx, {
-          tenantId,
-          documentId: document.id,
-          generationId: generation.id,
-          durableSeq: 1,
-          updateHash: initialUpdate.updateHash,
-          contentChanged: true,
-          content: initialUpdate.content,
-        });
-      } else {
-        await insertEmptyProjectionSnapshot(tx, {
-          tenantId,
-          documentId: document.id,
-          generationId: generation.id,
         });
       }
 
@@ -876,8 +871,14 @@ export class DocumentRepository {
           schemaVersion: input.schemaVersion,
           extensions: input.extensions,
           durableSeq: initialDurableSeq,
+          content: input.initialUpdate?.content ?? { type: "doc", content: [] },
         })
-        .returning();
+        .returning({
+          id: documentGenerations.id,
+          schemaVersion: documentGenerations.schemaVersion,
+          extensions: documentGenerations.extensions,
+          durableSeq: documentGenerations.durableSeq,
+        });
       if (!copiedGeneration) throw new Error("Copied generation insert returned no row");
 
       if (input.initialUpdate) {
@@ -889,21 +890,6 @@ export class DocumentRepository {
           updateBytes: Buffer.from(input.initialUpdate.updateBytes),
           durableSeq: initialDurableSeq,
           createdBy: input.identityId,
-        });
-        await insertProjectionOutbox(tx, {
-          tenantId: input.tenantId,
-          documentId,
-          generationId,
-          durableSeq: initialDurableSeq,
-          updateHash: input.initialUpdate.updateHash,
-          contentChanged: true,
-          content: input.initialUpdate.content,
-        });
-      } else {
-        await insertEmptyProjectionSnapshot(tx, {
-          tenantId: input.tenantId,
-          documentId,
-          generationId,
         });
       }
 
@@ -1014,7 +1000,7 @@ export class DocumentRepository {
         when 'mention' then '@' || (value#>>'{attrs,label}')
         when 'statusTag' then case value#>>'{attrs,status}' ${statusLabels} end
       end, ' ')
-      from jsonb_path_query(${documentProjectionSnapshots.content},
+      from jsonb_path_query(${documentGenerations.content},
         'strict $.** ? (@.type() == "object" && (@.type == "text" || @.type == "horizontalRule" || @.type == "statusTag" || @.type == "mention"))') as value), ''), 160)`;
     const rows = await this.db
       .select({
@@ -1066,14 +1052,6 @@ export class DocumentRepository {
           eq(documentFavorites.tenantId, input.tenantId),
           eq(documentFavorites.documentId, documents.id),
           eq(documentFavorites.identityId, input.identityId),
-        ),
-      )
-      .leftJoin(
-        documentProjectionSnapshots,
-        and(
-          eq(documentProjectionSnapshots.tenantId, documents.tenantId),
-          eq(documentProjectionSnapshots.documentId, documents.id),
-          eq(documentProjectionSnapshots.generationId, documentGenerations.id),
         ),
       )
       .leftJoin(
@@ -1460,7 +1438,7 @@ export class DocumentRepository {
           createdBy: input.identityId,
         })
         .onConflictDoNothing()
-        .returning();
+        .returning(versionMetadataColumns);
       if (!version) return { status: "conflict" };
       await insertDocumentAudit(tx, {
         tenantId: input.tenantId,
@@ -1492,16 +1470,7 @@ export class DocumentRepository {
 
   async listVersions(tenantId: string, documentId: string): Promise<DocumentVersion[]> {
     const versions = await this.db
-      .select({
-        id: documentVersions.id,
-        documentId: documentVersions.documentId,
-        generationId: documentVersions.generationId,
-        name: documentVersions.name,
-        kind: documentVersions.kind,
-        durableSeq: documentVersions.durableSeq,
-        createdBy: documentVersions.createdBy,
-        createdAt: documentVersions.createdAt,
-      })
+      .select(versionMetadataColumns)
       .from(documentVersions)
       .where(
         and(eq(documentVersions.tenantId, tenantId), eq(documentVersions.documentId, documentId)),
@@ -1519,16 +1488,7 @@ export class DocumentRepository {
     versionId: string,
   ): Promise<DocumentVersion | null> {
     const [version] = await this.db
-      .select({
-        id: documentVersions.id,
-        documentId: documentVersions.documentId,
-        generationId: documentVersions.generationId,
-        name: documentVersions.name,
-        kind: documentVersions.kind,
-        durableSeq: documentVersions.durableSeq,
-        createdBy: documentVersions.createdBy,
-        createdAt: documentVersions.createdAt,
-      })
+      .select(versionMetadataColumns)
       .from(documentVersions)
       .where(
         and(
@@ -1683,22 +1643,19 @@ export class DocumentRepository {
         schemaVersion: sourceGeneration.schemaVersion,
         extensions: sourceGeneration.extensions,
         durableSeq: targetDurableSeq,
+        content: input.content,
       });
-      if (version.durableSeq === 0) {
-        await insertEmptyProjectionSnapshot(tx, {
-          tenantId: input.tenantId,
-          documentId: input.documentId,
-          generationId: nextGenerationId,
-        });
-      } else {
+      if (version.durableSeq > 0) {
         const updateHash = createHash("sha256").update(input.stateBytes).digest("hex");
-        await tx.insert(documentGenerationCheckpoints).values({
-          documentId: input.documentId,
-          generationId: nextGenerationId,
-          durableSeq: targetDurableSeq,
-          stateBytes: Buffer.from(input.stateBytes),
-          stateHash: updateHash,
-        });
+        await tx
+          .update(documentGenerations)
+          .set({
+            checkpointSeq: targetDurableSeq,
+            checkpointStateBytes: Buffer.from(input.stateBytes),
+            checkpointStateHash: updateHash,
+            checkpointCreatedAt: new Date(),
+          })
+          .where(eq(documentGenerations.id, nextGenerationId));
         await tx.insert(collaborationUpdates).values({
           documentId: input.documentId,
           generationId: nextGenerationId,
@@ -1706,15 +1663,6 @@ export class DocumentRepository {
           updateBytes: null,
           durableSeq: targetDurableSeq,
           createdBy: input.identityId,
-        });
-        await insertProjectionOutbox(tx, {
-          tenantId: input.tenantId,
-          documentId: input.documentId,
-          generationId: nextGenerationId,
-          durableSeq: targetDurableSeq,
-          updateHash,
-          contentChanged: true,
-          content: input.content,
         });
       }
       if (targetDurableSeq > 0) {
@@ -1803,25 +1751,24 @@ export class DocumentRepository {
     tenantId: string,
     documentId: string,
     generationId: string,
-  ): Promise<{ snapshotRevision: number; durableSeq: number; content: DocumentContent } | null> {
+  ): Promise<{ durableSeq: number; content: DocumentContent } | null> {
     const [snapshot] = await this.db
       .select({
-        snapshotRevision: documentProjectionSnapshots.snapshotRevision,
-        durableSeq: documentProjectionSnapshots.durableSeq,
-        content: documentProjectionSnapshots.content,
+        durableSeq: documentGenerations.durableSeq,
+        content: documentGenerations.content,
       })
-      .from(documentProjectionSnapshots)
+      .from(documentGenerations)
+      .innerJoin(documents, eq(documents.id, documentGenerations.documentId))
       .where(
         and(
-          eq(documentProjectionSnapshots.tenantId, tenantId),
-          eq(documentProjectionSnapshots.documentId, documentId),
-          eq(documentProjectionSnapshots.generationId, generationId),
+          eq(documents.tenantId, tenantId),
+          eq(documentGenerations.documentId, documentId),
+          eq(documentGenerations.id, generationId),
         ),
       )
       .limit(1);
     if (!snapshot) return null;
     return {
-      snapshotRevision: snapshot.snapshotRevision,
       durableSeq: snapshot.durableSeq,
       content: snapshot.content,
     };
@@ -2320,10 +2267,6 @@ export class DocumentRepository {
         durableSeq,
         createdBy: input.subjectId,
       });
-      await tx
-        .update(documentGenerations)
-        .set({ durableSeq })
-        .where(eq(documentGenerations.id, generation.id));
       await input.record?.(tx, durableSeq);
 
       if (input.contentChanged)
@@ -2338,15 +2281,10 @@ export class DocumentRepository {
           content: input.content,
         });
 
-      await insertProjectionOutbox(tx, {
-        tenantId: input.tenantId,
-        documentId: input.documentId,
-        generationId: input.generationId,
-        durableSeq,
-        updateHash: input.updateHash,
-        contentChanged: input.contentChanged,
-        content: input.content,
-      });
+      await tx
+        .update(documentGenerations)
+        .set({ durableSeq, content: input.content, projectedAt: new Date() })
+        .where(eq(documentGenerations.id, generation.id));
 
       if (input.assetReferences) {
         const referencedAssetIds = [
@@ -2595,6 +2533,7 @@ export class DocumentRepository {
         schemaVersion: input.targetSchemaVersion,
         extensions: input.extensions,
         durableSeq,
+        content: input.content,
         status: "active",
       });
       await tx.insert(collaborationUpdates).values({
@@ -2605,15 +2544,6 @@ export class DocumentRepository {
         updateBytes: Buffer.from(input.updateBytes),
         durableSeq,
         createdBy: input.identityId,
-      });
-      await insertProjectionOutbox(tx, {
-        tenantId: input.tenantId,
-        documentId: input.documentId,
-        generationId: nextGenerationId,
-        durableSeq,
-        updateHash: input.updateHash,
-        contentChanged: true,
-        content: input.content,
       });
       await insertDocumentAudit(tx, {
         tenantId: input.tenantId,

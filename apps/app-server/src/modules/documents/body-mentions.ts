@@ -1,9 +1,8 @@
-import { and, eq, exists, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, sql } from "drizzle-orm";
 import { collectDocumentMentions, type DocumentContent } from "@zhishu/document-contracts";
 import type { Database } from "../../../database/index.js";
 import {
-  documentOutbox,
-  documentProjectionSnapshots,
+  documentGenerations,
   documents,
   identityProfiles,
 } from "../../../database/schema/index.js";
@@ -26,44 +25,25 @@ export async function recordBodyMentionNotifications(
 ) {
   const current = collectDocumentMentions(input.content);
   if (!current.length) return;
-  // Projection can lag behind a durable update. Read the exact prior revision from
-  // its outbox payload or published snapshot in one statement, before superseding it.
-  const previous =
-    input.previousSeq === 0
-      ? [{ content: { type: "doc", content: [] } as DocumentContent }]
-      : await db
-          .select({ content: documentOutbox.snapshotContent })
-          .from(documentOutbox)
-          .where(
-            and(
-              eq(documentOutbox.tenantId, input.tenantId),
-              eq(documentOutbox.documentId, input.documentId),
-              eq(documentOutbox.generationId, input.generationId),
-              eq(documentOutbox.durableSeq, input.previousSeq),
-              isNotNull(documentOutbox.snapshotContent),
-            ),
-          )
-          .unionAll(
-            db
-              .select({ content: documentProjectionSnapshots.content })
-              .from(documentProjectionSnapshots)
-              .where(
-                and(
-                  eq(documentProjectionSnapshots.tenantId, input.tenantId),
-                  eq(documentProjectionSnapshots.documentId, input.documentId),
-                  eq(documentProjectionSnapshots.generationId, input.generationId),
-                  eq(documentProjectionSnapshots.durableSeq, input.previousSeq),
-                ),
-              ),
-          )
-          .limit(1);
+  // The generation still contains the previous durable body under the write lock.
+  const previous = await db
+    .select({ content: documentGenerations.content })
+    .from(documentGenerations)
+    .innerJoin(documents, eq(documents.id, documentGenerations.documentId))
+    .where(
+      and(
+        eq(documents.tenantId, input.tenantId),
+        eq(documentGenerations.documentId, input.documentId),
+        eq(documentGenerations.id, input.generationId),
+        eq(documentGenerations.durableSeq, input.previousSeq),
+      ),
+    )
+    .limit(1);
   const priorContent = previous[0]?.content;
   if (!priorContent)
     throw new DomainError("CONFLICT", "正文保存基线暂不可用，请稍后重试；本机草稿已保留。");
   const known = new Set(
-    collectDocumentMentions(priorContent).map((m) =>
-      JSON.stringify([m.blockId, m.identityId]),
-    ),
+    collectDocumentMentions(priorContent).map((m) => JSON.stringify([m.blockId, m.identityId])),
   );
   const recipients = [
     ...new Set(
@@ -92,10 +72,13 @@ export async function recordBodyMentionNotifications(
             .where(
               and(
                 eq(documents.id, input.documentId),
-                documentActionSql({
-                  tenantId: input.tenantId,
-                  identityId: identityProfiles.identityId,
-                }, "read"),
+                documentActionSql(
+                  {
+                    tenantId: input.tenantId,
+                    identityId: identityProfiles.identityId,
+                  },
+                  "read",
+                ),
               ),
             ),
         ),

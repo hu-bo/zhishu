@@ -34,7 +34,7 @@ export function spaceActionSql(
     id: sql`workspaces.id`,
     tenantId: sql`workspaces.tenant_id`,
     kind: sql`workspaces.kind`,
-    personalOwnerId: sql`workspaces.personal_owner_id`,
+    personalOwnerId: sql`case when workspaces.kind = 'personal' then workspaces.created_by else null end`,
     ownerIdentityId: sql`workspaces.owner_identity_id`,
   },
 ) {
@@ -60,7 +60,7 @@ export function catalogActionSql(
         where p.tenant_id = ${c.tenantId} and a.access_mode = 'inherit' and a.depth < 17
     )
     select a.role from resource_acl a join parents p on p.id = a.catalog_id where a.tenant_id = ${c.tenantId} and a.identity_id = ${principal.identityId}
-    union select case when (w.kind = 'personal' and w.personal_owner_id = ${principal.identityId}) or (w.kind <> 'personal' and w.owner_identity_id = ${principal.identityId}) then 'owner' else a.role end
+    union select case when (w.kind = 'personal' and w.created_by = ${principal.identityId}) or (w.kind <> 'personal' and w.owner_identity_id = ${principal.identityId}) then 'owner' else a.role end
       from workspaces w left join resource_acl a on a.tenant_id = w.tenant_id and a.workspace_id = w.id and a.identity_id = ${principal.identityId} and w.kind <> 'personal'
       where w.tenant_id = ${c.tenantId} and w.id = ${c.workspaceId} and not exists (select 1 from parents where access_mode = 'restricted')
   ) granted where ${allowed}))`;

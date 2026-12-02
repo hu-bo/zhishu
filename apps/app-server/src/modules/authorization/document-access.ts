@@ -1,6 +1,6 @@
 import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { Database } from "../../../database/index.js";
-import { catalogs, documents, resourceAcl, workspaces } from "../../../database/schema/index.js";
+import { documents, resourceAcl, workspaces } from "../../../database/schema/index.js";
 import type { Principal } from "../identity/identity.types.js";
 import { policyEnforcer, roleActionSql, type PermissionAction } from "./policy.js";
 import { loadPolicyOverrides, subjectActiveSql } from "./access.js";
@@ -125,7 +125,7 @@ function documentManagerExistsSql(tenantId: string) {
   return sql<boolean>`exists (select 1 from (
       select identity_id from resource_acl where tenant_id = ${tenantId}
       union select owner_identity_id from workspaces where tenant_id = ${tenantId}
-      union select personal_owner_id from workspaces where tenant_id = ${tenantId} and personal_owner_id is not null
+      union select created_by from workspaces where tenant_id = ${tenantId} and kind = 'personal'
     ) manager where manager.identity_id not in ('system', 'migration')
       and ${documentActionSql(subject, "read")} and ${documentActionSql(subject, "manage")})`;
 }
@@ -211,7 +211,9 @@ export async function loadDocumentAclKeys(
         catalogId: documents.catalogId,
         accessMode: documents.accessMode,
         workspaceKind: workspaces.kind,
-        personalOwnerId: workspaces.personalOwnerId,
+        personalOwnerId: sql<
+          string | null
+        >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
       }),
     })
     .from(documents)

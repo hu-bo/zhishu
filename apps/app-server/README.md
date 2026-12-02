@@ -1,10 +1,18 @@
 # 知书服务端
 
+## 数据库精简升级（2026-12-02）
+
+当前 Schema 为 **33 张表、345 个字段**。正文 JSON 位于 `document_generations.content`，与 durable sequence 同步提交；检查点位于 `document_generations` / `document_versions`。投影队列与 Worker 已退役，`/health/ready` 只报告数据库就绪。
+
+停止所有 API/Worker 并备份数据库后，先运行 `pnpm --dir apps/app-server projection:backfill --offline`，再显式运行 `pnpm --dir apps/app-server db:migrate`。修复脚本只接受回环地址，覆盖所有代次并校验哈希和连续增量；缺失、不兼容正文必须先修复。新增 0002 负责检查与回填合表，0003 恢复基线遗漏的授权触发器。附件大小冲突和旧完成时间差异会阻止迁移，需核对对象与历史语义后处理。未执行业务库迁移。
+
+`actual_size` 在完成前预留请求大小，完成时由对象存储校验，ready 后为已验证大小。旧上传状态继续支持取消和清理。`snapshotRevision` 不再输出；通用内容契约暂接受旧可选输入，快照身份改用代次与序号。索引指纹与证据 ID 升级后必须重建，旧证据重新检索。禁止混跑旧二进制；回退须恢复兼容数据库备份。详见[实施方案](../../docs/apps/database-simplification-proposal.md)。
+
 Fastify 提供 HTTP API，Hocuspocus 另开 WebSocket 监听。PostgreSQL 保存文档代次、Yjs 更新、授权关系和业务数据。模块入口在 [app.ts](src/app.ts)，进程启动与关闭在 [server.ts](src/server.ts)。本地联调见 [快速开始](../../README.md#本地启动)，业务边界见 [服务端设计](../../docs/apps/app-server.md)。
 
 ## 配置
 
-服务端读取本目录的 `.env`，进程中已有的环境变量优先。通过 `pnpm --dir apps/app-server` 运行 Drizzle 命令时，在终端显式提供 `DATABASE_URL`，并确认它与服务端连接的是同一个目标库。完整运行时配置见 [config.ts](src/config.ts)，本地示例见 [.env.example](.env.example)。
+服务端和通过 `pnpm --dir apps/app-server` 运行的 Drizzle 命令均读取本目录的 `.env`，进程中已有的环境变量优先。可在终端显式提供 `DATABASE_URL` 覆盖文件配置，并确认迁移与服务端连接的是同一个目标库。完整运行时配置见 [config.ts](src/config.ts)，本地示例见 [.env.example](.env.example)。
 
 | 配置                                                                          | 用途                                                                                             |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -32,7 +40,7 @@ mock 模式用 `POST /api/auth/mock/login` 签发进程内的 8 小时 token，`
 
 ## 构建和上线
 
-以下命令从仓库根目录运行。先准备对应环境的后端配置和前端公开配置，在迁移进程中提供目标库的 `DATABASE_URL`。
+以下命令从仓库根目录运行。先准备对应环境的后端配置和前端公开配置，并确认迁移进程的 `DATABASE_URL` 指向目标库。
 
 ```powershell
 pnpm --filter '@zhishu/app-server...' --filter '@zhishu/app-web...' build
@@ -47,14 +55,15 @@ pnpm --dir apps/app-server start
 - 将 `COLLABORATION_PUBLIC_URL` 转发至 WebSocket 端口，转发升级请求并保留浏览器 Origin。新建文档后用两个会话检查实时同步和已保存状态。
 - `/health/live` 检查 HTTP 服务，`/health/ready` 查询数据库和投影队列计数。配置 `METRICS_BEARER_TOKEN` 后，使用该 token 读取 `/metrics`。Swagger UI 可通过 `SWAGGER_UI_ENABLED` 关闭。
 
-| 现象                     | 先检查                                                                                        |
-| ------------------------ | --------------------------------------------------------------------------------------------- |
-| Vite 代理报连接失败      | API 是否启动、`PORT` 与 `API_PROXY_TARGET` 是否一致                                           |
-| 能打开工作台，正文连不上 | 协同端口、对外 WS/WSS 地址、升级代理和允许的浏览器 origin                                     |
-| 切换版本时协同启动失败   | 上一个 owner 是否已释放 PostgreSQL 协同锁                                                     |
-| 上传报告预检失败         | 存储 public endpoint、HTTPS 和桶 CORS                                                         |
-| 登录回调失败             | 前端认证模式、Auth Service 可达性、回调登记和 CORS                                            |
-| 资料问答提示索引不可用   | Embedding 配置、Qdrant 集合和索引状态。见 [知识索引排错](../../docs/packages/rag.md#索引排错) |
+| 现象                                     | 先检查                                                                                        |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Vite 代理报连接失败                      | API 是否启动、`PORT` 与 `API_PROXY_TARGET` 是否一致                                           |
+| 启动报 `authorization_events` 等表不存在 | 在服务端实际连接的数据库上执行 `pnpm --dir apps/app-server db:migrate`；普通启动不会自动迁移  |
+| 能打开工作台，正文连不上                 | 协同端口、对外 WS/WSS 地址、升级代理和允许的浏览器 origin                                     |
+| 切换版本时协同启动失败                   | 上一个 owner 是否已释放 PostgreSQL 协同锁                                                     |
+| 上传报告预检失败                         | 存储 public endpoint、HTTPS 和桶 CORS                                                         |
+| 登录回调失败                             | 前端认证模式、Auth Service 可达性、回调登记和 CORS                                            |
+| 资料问答提示索引不可用                   | Embedding 配置、Qdrant 集合和索引状态。见 [知识索引排错](../../docs/packages/rag.md#索引排错) |
 
 ## 开发与验证
 

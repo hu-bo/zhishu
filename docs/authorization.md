@@ -6,7 +6,7 @@
 
 `resource_acl` 统一保存空间、目录和文档角色绑定，三个资源外键必须且只能设置一个，并用租户复合外键约束。`role_permissions` 保存空间内角色策略覆盖。默认角色为 admin/editor/viewer；旧 read/write/comment/share/export/ai/manage 授权保守保留，单独 write 不隐含 AI。
 
-团队空间使用独立 ownerIdentityId；个人空间仍以 personalOwnerId 为准。文档 createdBy 仅供审计，不能绕过当前成员关系。团队继承文档接受空间和可继承祖先目录授权；restricted 目录截断上级，文档 restricted/personal 不继承。直接文档授权按来源并集，移出空间不删除独立授权。
+团队空间使用独立 ownerIdentityId；个人空间所有者从该空间 createdBy 派生，API 的 personalOwnerId 保持兼容；文档创建者不参与派生。文档 createdBy 仅供审计，不能绕过当前成员关系。团队继承文档接受空间和可继承祖先目录授权；restricted 目录截断上级，文档 restricted/personal 不继承。直接文档授权按来源并集，移出空间不删除独立授权。
 
 身份提供方输出可信 Principal，HTTP guard 在拒绝 active=false 前同步身份投影。可信后台同步也可调用 rememberIdentities，不能将客户端传入的 active 当成权威。状态变更与租户授权锁、版本及事件同步，已建立协同会话会被关闭，SQL/Casbin 也拒绝已停用主体。外部停用通知到达应用前的时延由身份适配器负责，应用没有另造账号禁用角色或接口。
 
@@ -49,7 +49,7 @@ ACL、成员、角色策略、访问模式和目录/文档移动删除校验结�
 
 永久删除在级联删除前将代次 ID 写入同事务事件，实例即使查不到原文档也能关闭旧房间。正文代次状态切换同样生成失效事件，消费者关闭当前与历史代次，避免仅查 active 代次漏掉旧连接；双消费者回归覆盖这两种边界。
 
-按序应用 0038（统一授权表）、0039（旧受限文档显式管理兼容）、0040（所有者/来源/策略/版本/审计 outbox）和 0041（身份状态）。0039 不给正常团队继承文档回填创建者特权；0040 不猜测旧分享来源。部署时须退出全部旧实例，避免混用写入锁协议。本轮只使用隔离数据库，没有操作开发/生产数据。
+按序应用 0038（统一授权表）、0039（旧受限文档显式管理兼容）、0040（所有者/来源/策略/版本/审计 outbox）和 0041（身份状态）。0039 不给正常团队继承文档回填创建者特权；0040 不猜测旧分享来源。迁移基线重整后，0003_authorization_hooks 继续安装这些授权/身份触发器，generation 事件只记录身份与状态。部署时须退出全部旧实例，避免混用写入锁协议。本轮只使用隔离数据库，没有操作开发/生产数据。
 
 ```shell
 # 默认隔离 PGlite：真实 migration、约束、SQL 与 Fastify HTTP
@@ -63,4 +63,4 @@ pnpm --filter @zhishu/app-server test:authorization:postgres
 pnpm check
 ```
 
-真实 PostgreSQL 使用独立回环临时实例，验证多连接 revoke/join、成员移除/写入排队、两个独立 outbox 消费者、真实 Hocuspocus WebSocket 合法编辑落盘/确认，以及撤权/只读伪造拒绝。默认 PGlite 覆盖 SQL/Casbin 等价、租户边界、迁移兼容、所有者转移、治理恢复、来源撤权/自然到期及故障回滚，不将其称为多连接证明。浏览器夹具用于界面和 IndexedDB 检查，正文协同真实性由真实 WebSocket 用例验证。最终结果记录在审查文档顶部。
+真实 PostgreSQL 使用独立回环临时实例，验证多连接 revoke/join、成员移除/写入排队、两个独立 outbox 消费者、真实 Hocuspocus WebSocket 合法编辑落盘/确认，以及撤权/只读伪造拒绝。默认 PGlite 从 Service 和 HTTP 入口覆盖角色权限、租户边界、所有者转移、治理恢复、来源撤权/自然到期及故障回滚，不将其称为多连接证明。SQL 仅用于 migration 初始化、数据夹具、故障注入和并发锁协调，不独立断言表结构或 SQL 判权实现。浏览器夹具用于界面和 IndexedDB 检查，正文协同真实性由真实 WebSocket 用例验证。最终结果记录在审查文档顶部。

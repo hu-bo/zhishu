@@ -3,7 +3,7 @@
   documentActionSql,
   hasDocumentPermission,
 } from "../authorization/permissions.js";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, sql, inArray } from "drizzle-orm";
 import type { Database } from "../../../database/index.js";
 import { documents, documentGenerations, workspaces } from "../../../database/schema/index.js";
 import type { CollaborationOwner } from "../collaboration/owner.js";
@@ -35,7 +35,9 @@ export class AiDocumentAccess {
           catalogId: documents.catalogId,
           accessMode: documents.accessMode,
           workspaceKind: workspaces.kind,
-          personalOwnerId: workspaces.personalOwnerId,
+          personalOwnerId: sql<
+            string | null
+          >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
         }),
       })
       .from(documents)
@@ -77,7 +79,9 @@ export class AiDocumentAccess {
         durableSeq: documentGenerations.durableSeq,
         metadataRevision: documents.metadataRevision,
         kind: workspaces.kind,
-        personalOwnerId: workspaces.personalOwnerId,
+        personalOwnerId: sql<
+          string | null
+        >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
       })
       .from(documents)
       .innerJoin(

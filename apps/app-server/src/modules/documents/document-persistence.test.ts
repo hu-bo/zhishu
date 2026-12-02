@@ -29,15 +29,8 @@ import {
   readStoredStructureState,
   sameDocumentContent,
 } from "../collaboration/structure-operations.js";
-import {
-  collectAssetReferences,
-  inspectDocumentContent,
-  summarizeDocumentContent,
-} from "./document-content.js";
+import { collectAssetReferences, inspectDocumentContent } from "./document-content.js";
 import { createDocumentService } from "./index.js";
-import { DocumentRepository } from "./document.repository.js";
-import { DocumentHistoryRepository } from "./document-history.repository.js";
-import { DocumentProjectionRepository } from "./document-projection.repository.js";
 
 const content: DocumentContent = {
   type: "doc",
@@ -160,11 +153,7 @@ test("content inspection preserves ordered diagnostics, reverse durable referenc
       { type: "image", attrs: { blockId: "invalid" } },
     ],
   } as DocumentContent;
-  assert.deepEqual(summarizeDocumentContent(withAssets), {
-    blockCount: 5,
-    textLength: 3,
-    assetCount: 3,
-  });
+  assert.equal(inspectDocumentContent(withAssets).blockCount, 5);
   assert.deepEqual(inspectDocumentContent(withAssets).assetPaths, [
     "$/content/1/content/0/attrs",
     "$/content/1/content/1/attrs",
@@ -185,7 +174,7 @@ test("content inspection preserves ordered diagnostics, reverse durable referenc
 });
 
 test(
-  "document history, projection and generation migration retain their persistence invariants",
+  "document services preserve content through schema migration and version restoration",
   { timeout: 120_000 },
   async (t) => {
     const memory = new PGlite();
@@ -206,54 +195,40 @@ test(
         globalRoles: [],
       };
       await db.insert(schema.identityProfiles).values({ ...principal });
-      await db.insert(schema.workspaces).values({
-        tenantId: principal.tenantId,
-        id: "ws_persistence",
-        name: "Persistence",
-        kind: "personal",
-        personalOwnerId: principal.identityId,
-        ownerIdentityId: principal.identityId,
-        createdBy: principal.identityId,
-      });
-      const documents = new DocumentRepository(db);
-      const history = new DocumentHistoryRepository(db);
-      const projection = new DocumentProjectionRepository(db);
-      const bytes = createCollaborationStateFromContent(content);
-      const checksum = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-      const create = (schemaVersion: number = CURRENT_DOCUMENT_SCHEMA_VERSION) =>
-        documents.create(
-          principal.tenantId,
-          principal.identityId,
-          "Persistence",
-          { schemaVersion, extensions: [] },
-          undefined,
-          100,
-          { updateBytes: bytes, updateHash: checksum(bytes), content },
-          undefined,
-          undefined,
-          undefined,
-          { workspaceId: "ws_persistence", catalogId: null },
-        );
+      const revoked: string[] = [];
+      const service = createDocumentService(
+        db,
+        loadConfig({
+          NODE_ENV: "test",
+          AUTH_MODE: "external",
+          DATABASE_URL: "postgresql://unused/test",
+          LOG_LEVEL: "silent",
+        }),
+        { revokeDocumentSessions: (_documentId, generationId) => revoked.push(generationId) },
+      );
+      const create = async () => {
+        const result = await service.importJson(principal, {
+          format: "zhishu.document",
+          formatVersion: 1,
+          title: "Persistence",
+          schemaVersion: CURRENT_DOCUMENT_SCHEMA_VERSION,
+          extensions: [],
+          content,
+        });
+        assert.equal(result.status, "completed");
+        if (result.status !== "completed") throw new Error("Document import failed");
+        return result.document;
+      };
 
       await t.test(
-        "schema migration writes a new generation whose body and structural state agree",
+        "opening a legacy document migrates its content and revokes the old generation",
         async () => {
-          const original = await create(CALLOUT_DOCUMENT_SCHEMA_VERSION);
-          const revoked: string[] = [];
-          const service = createDocumentService(
-            db,
-            loadConfig({
-              NODE_ENV: "test",
-              AUTH_MODE: "external",
-              DATABASE_URL: "postgresql://unused/test",
-              LOG_LEVEL: "silent",
-            }),
-            {
-              revokeDocumentSessions: (_documentId, generationId) => {
-                revoked.push(generationId);
-              },
-            },
-          );
+          const original = await create();
+          // Model a document stored before the current schema was introduced.
+          await db
+            .update(schema.documentGenerations)
+            .set({ schemaVersion: CALLOUT_DOCUMENT_SCHEMA_VERSION })
+            .where(eq(schema.documentGenerations.id, original.generationId));
           const session = await service.createCollaborationSession(principal, original.id, {
             schemaVersion: CURRENT_DOCUMENT_SCHEMA_VERSION,
             extensions: [],
@@ -261,171 +236,88 @@ test(
           assert.notEqual(session.generationId, original.generationId);
           assert.equal(session.schemaVersion, CURRENT_DOCUMENT_SCHEMA_VERSION);
           assert.deepEqual(revoked, [original.generationId]);
-          const stored = await documents.findActiveForAction(
-            original.id,
-            principal.tenantId,
-            principal.identityId,
-            "read",
-          );
-          assert.ok(stored);
-          const document = new Y.Doc();
-          try {
-            await history.replayYjsState(
-              {
-                documentId: stored.id,
-                generationId: stored.generationId,
-                targetSeq: stored.durableSeq,
-              },
-              (update) => Y.applyUpdate(document, update),
-            );
-            const body = readDocumentContent(document);
-            const structure = readStoredStructureState(document);
-            assert.ok(structure);
-            assert.ok(sameDocumentContent(structure.content, body as DocumentContent));
-            assert.ok(sameDocumentContent(structure.content, content));
-            assert.equal(structure.content.content[0]?.attrs?.blockId, "block_paragraph1");
-          } finally {
-            document.destroy();
-          }
+          const stored = await service.getContent(principal, original.id);
+          assert.equal(stored.generationId, session.generationId);
+          assert.ok(sameDocumentContent(stored.content, content));
+          const version = await service.createVersion(principal, original.id, {
+            name: "Migrated",
+            expectedGenerationId: session.generationId,
+            expectedDurableSeq: stored.durableSeq,
+          });
+          const replayed = await service.getVersionContent(principal, original.id, version.id);
+          assert.ok(sameDocumentContent(replayed.content, content));
         },
       );
 
       await t.test(
-        "compaction protects version snapshots and validates replay checksums and gaps",
+        "version restoration keeps historical content readable and rejects stale or corrupt history",
         async () => {
           const created = await create();
-          const version = await documents.createVersion({
-            tenantId: principal.tenantId,
-            identityId: principal.identityId,
-            documentId: created.id,
-            name: "Checkpoint",
+          const expected = {
             expectedGenerationId: created.generationId,
-            expectedDurableSeq: 1,
-          });
-          assert.ok(version.status === "created");
-          assert.deepEqual(await history.listVersionsNeedingCheckpoint(created.generationId, 1), [
-            { versionId: version.version.id, durableSeq: 1 },
-          ]);
-          const input = {
-            documentId: created.id,
-            generationId: created.generationId,
-            durableSeq: 1,
-            stateBytes: bytes,
-            versionCheckpoints: [],
+            expectedDurableSeq: created.durableSeq,
           };
-          assert.equal((await history.commitYjsCheckpoints(input)).status, "stale");
-          const compacted = await history.commitYjsCheckpoints({
-            ...input,
-            versionCheckpoints: [
-              { versionId: version.version.id, durableSeq: 1, stateBytes: bytes },
-            ],
+          const version = await service.createVersion(principal, created.id, {
+            name: "Checkpoint",
+            ...expected,
           });
-          assert.ok(compacted.status === "compacted");
-          assert.equal(compacted.prunedUpdates, 1);
-          assert.equal(compacted.versionSnapshots, 1);
-          assert.deepEqual(
-            await history.findUpdateReceipt(created.id, created.generationId, checksum(bytes)),
-            { durableSeq: 1 },
+          assert.deepEqual(await service.listVersions(principal, created.id), [version]);
+          assert.ok(
+            sameDocumentContent(
+              (await service.getVersionContent(principal, created.id, version.id)).content,
+              content,
+            ),
+          );
+          const restored = await service.restoreVersion(
+            principal,
+            created.id,
+            version.id,
+            expected,
+          );
+          assert.notEqual(restored.generationId, created.generationId);
+          assert.ok(revoked.includes(created.generationId));
+          const reopened = await service.getContent(principal, created.id);
+          assert.equal(reopened.generationId, restored.generationId);
+          assert.ok(sameDocumentContent(reopened.content, content));
+          await assert.rejects(
+            service.restoreVersion(principal, created.id, version.id, expected),
+            { code: "CONFLICT" },
           );
           await assert.rejects(
-            history.loadUpdates(created.id, created.generationId),
-            /Compacted Yjs history/,
+            service.getContent({ ...principal, tenantId: "other" }, created.id),
+            { code: "NOT_FOUND" },
           );
-          for (const versionId of [undefined, version.version.id]) {
-            const document = new Y.Doc();
-            try {
-              await history.replayYjsState(
-                {
-                  documentId: created.id,
-                  generationId: created.generationId,
-                  targetSeq: 1,
-                  versionId,
-                },
-                (update) => Y.applyUpdate(document, update),
-              );
-              assert.ok(sameDocumentContent(readStoredStructureState(document)!.content, content));
-            } finally {
-              document.destroy();
-            }
-          }
-          const scope = and(
-            eq(schema.documentGenerationCheckpoints.documentId, created.id),
-            eq(schema.documentGenerationCheckpoints.generationId, created.generationId),
-          );
-          await db
-            .update(schema.documentGenerationCheckpoints)
-            .set({ stateHash: "corrupt" })
-            .where(scope);
-          const replay = () =>
-            history.replayYjsState(
-              { documentId: created.id, generationId: created.generationId, targetSeq: 1 },
-              () => {},
-            );
-          await assert.rejects(replay(), /checksum/);
-          await db.delete(schema.documentGenerationCheckpoints).where(scope);
-          await assert.rejects(replay(), /incomplete/);
-        },
-      );
 
-      await t.test(
-        "projection leases reject stale workers and late snapshots never overwrite newer content",
-        async () => {
-          const created = await create();
-          const now = new Date(Date.now() + 1_000);
-          const first = await projection.claimProjectionJob(now, created.id);
-          assert.ok(first);
-          assert.equal(await projection.claimProjectionJob(now, created.id), null);
-          const later = new Date(now.getTime() + 31_000);
-          const replacement = await projection.claimProjectionJob(later, created.id);
-          assert.ok(replacement);
-          assert.notEqual(first.leaseToken, replacement.leaseToken);
-          assert.equal(await projection.processProjectionJob(first), false);
-          assert.equal(await projection.failProjectionJob(first), "stale");
-          assert.equal(await projection.processProjectionJob(replacement), true);
-          const snapshot = {
-            tenantId: principal.tenantId,
-            documentId: created.id,
-            generationId: created.generationId,
-            durableSeq: 1,
-            content,
-          };
-          assert.equal(await projection.backfillProjectionSnapshot(snapshot), false);
-          const update = {
-            ...snapshot,
-            subjectId: principal.identityId,
-            contentChanged: false,
-            updateHash: "second",
-            updateBytes: bytes,
-          };
-          assert.equal((await documents.persistUpdate(update)).durableSeq, 2);
-          assert.equal((await documents.persistUpdate(update)).duplicate, true);
-          const newest = await projection.claimProjectionJob(later, created.id);
-          assert.ok(newest);
-          assert.equal(newest.durableSeq, 2);
-          assert.equal(await projection.failProjectionJob(newest, "transient", later), "retry");
-          assert.equal(await projection.claimProjectionJob(later, created.id), null);
-          const retry = await projection.claimProjectionJob(
-            new Date(later.getTime() + 5_000),
-            created.id,
+          // Corrupt historical data must surface as a safe service error.
+          const scope = and(
+            eq(schema.documentGenerations.documentId, created.id),
+            eq(schema.documentGenerations.id, created.generationId),
           );
-          assert.ok(retry);
-          assert.equal(await projection.processProjectionJob(retry), true);
-          assert.equal(await projection.backfillProjectionSnapshot(snapshot), false);
-          assert.equal(
-            (
-              await documents.findProjectionContentSnapshot(
-                principal.tenantId,
-                created.id,
-                created.generationId,
-              )
-            )?.durableSeq,
-            2,
-          );
-          assert.deepEqual(await projection.getProjectionQueueStatus(created.id), {
-            pending: 0,
-            processing: 0,
-            dead: 0,
+          const bytes = createCollaborationStateFromContent(content);
+          await db
+            .update(schema.documentGenerations)
+            .set({
+              checkpointSeq: created.durableSeq,
+              checkpointStateBytes: Buffer.from(bytes),
+              checkpointStateHash: "corrupt",
+              checkpointCreatedAt: new Date(),
+            })
+            .where(scope);
+          await assert.rejects(service.getVersionContent(principal, created.id, version.id), {
+            code: "CONFLICT",
           });
+          await db
+            .update(schema.documentGenerations)
+            .set({
+              checkpointStateHash: createHash("sha256").update(bytes).digest("hex"),
+            })
+            .where(scope);
+          assert.ok(
+            sameDocumentContent(
+              (await service.getVersionContent(principal, created.id, version.id)).content,
+              content,
+            ),
+          );
         },
       );
     } finally {

@@ -12,7 +12,6 @@ export const documentIndexes = pgTable(
     metadataRevision: integer("metadata_revision"),
     configFingerprint: text("config_fingerprint"),
     snapshotId: text("snapshot_id"),
-    chunkCount: integer("chunk_count").notNull().default(0),
     leaseToken: uuid("lease_token"),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     attempts: integer("attempts").notNull().default(0),

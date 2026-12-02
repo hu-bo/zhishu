@@ -70,7 +70,7 @@ export class DocumentCommunityService {
       if (
         (input.accessMode === "workspace-inherited" && workspace?.kind !== "team") ||
         (input.accessMode === "personal" &&
-          (workspace?.kind !== "personal" || workspace.personalOwnerId !== document.createdBy))
+          (workspace?.kind !== "personal" || workspace.createdBy !== document.createdBy))
       )
         throw new DomainError("VALIDATION_ERROR", "访问模式与空间类型不匹配");
       if (document.accessMode === input.accessMode)

@@ -3,21 +3,17 @@ import { test } from "node:test";
 import { createWorkspaceSchema, updateWorkspaceSchema } from "./workspace.schema.js";
 import { workspaceRole } from "../authorization/permissions.js";
 
-test("personal workspace organization requires its explicit owner, regardless of membership or creator fallback", () => {
+test("personal workspace organization belongs to its creator regardless of membership", () => {
   const workspace = {
     kind: "personal",
-    createdBy: "creator",
-    ownerIdentityId: "owner",
-    personalOwnerId: "owner",
+    createdBy: "owner",
+    ownerIdentityId: "other",
   } as const;
   assert.equal(workspaceRole(workspace, "owner"), "owner");
   for (const identityId of ["creator", "other"])
     for (const memberRole of [undefined, "viewer", "editor", "admin"] as const)
       assert.equal(workspaceRole(workspace, identityId, memberRole), "viewer");
-  assert.equal(
-    workspaceRole({ ...workspace, personalOwnerId: null }, "creator", "admin"),
-    "viewer",
-  );
+  assert.equal(workspaceRole(workspace, "creator", "admin"), "viewer");
   assert.equal(
     workspaceRole({ ...workspace, createdBy: "system", ownerIdentityId: null }, "other", "admin"),
     "viewer",
@@ -26,7 +22,7 @@ test("personal workspace organization requires its explicit owner, regardless of
 
 test("team and legacy spaces preserve current organizational roles without claiming personal ownership", () => {
   for (const kind of ["team", "unclassified"] as const) {
-    const workspace = { kind, createdBy: "owner", ownerIdentityId: "owner", personalOwnerId: null };
+    const workspace = { kind, createdBy: "owner", ownerIdentityId: "owner" };
     assert.equal(workspaceRole(workspace, "owner"), "owner");
     assert.equal(workspaceRole(workspace, "other"), "viewer");
     assert.equal(workspaceRole(workspace, "other", "admin"), "admin");

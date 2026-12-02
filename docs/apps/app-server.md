@@ -1,6 +1,49 @@
 # app-server 设计规划
 
+> 2026-12-02 最新实施：按[精简方案](database-simplification-proposal.md)的最终选择，数据库收敛为 33 张表、345 个字段。正文在 `document_generations.content` 同步提交，检查点并入 generations/versions，投影 outbox 与 Worker 已删除；个人空间所有者从创建者派生，附件仅保留 `actual_size` 和 `completed_at`。下文旧阶段盘点保留历史背景；部署顺序与验证限制以精简方案和运行手册为准。
+
 现行运行、部署和排错步骤见 [服务端运行手册](../../apps/app-server/README.md)，实际路由见 [OpenAPI](../../apps/app-server/openapi.json)。`ai-systems.ts` 装配统一助手、索引 Worker 和公开问答站点。下文旧 AI 双流程、早期接口和 checkpoint 表记录供追溯迁移，现行流程见 [统一助手](ai-assistant-and-public-qa.md#当前入口)。实际授权见 [授权规则](../authorization.md)。
+
+## 表设计精简盘点（2026-12-02）
+
+按当前 Drizzle 定义、业务读写和约束扫描全部 37 张表、381 个字段。本轮删除 4 张表中的 11 个字段，剩余 370 个字段；未连接业务数据库统计实际数据分布。新增迁移 `0001_marvelous_firebrand`，不改写已有基线。
+
+| 表                              | 已删除字段                                                                | 依据                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `document_projection_snapshots` | `content_hash`、`block_count`、`text_length`、`asset_count`               | 只写未用于业务判断；正文已在 `content` 中，统计可按需派生；原哈希没有执行完整性校验    |
+| `document_outbox`               | `event_type`、`update_hash`、`content_changed`、`summary`、`content_hash` | 事件类型固定；更新身份由 generation/seq 外键确定；其余字段只写入或转存投影，没有消费方 |
+| `document_audit_events`         | `resource_type`                                                           | 表只记录文档审计，数据库约束已限定为常量 `document`                                    |
+| `document_indexes`              | `chunk_count`                                                             | 只写入及查询返回，检索、证据复核和索引发布均不使用该计数                               |
+
+`document_outbox` 唯一约束改为 `(generation_id, durable_seq)`，等价于此前带固定事件类型的唯一约束。投影摘要与哈希的计算、存储、传递同步删除；导入诊断和审计需要的块数继续从正文计算。原生会话 `stat/list` 改用 Drizzle，仅选择头信息和计数；列表一次查询返回最多 1000 条，避免原先最多 1001 次查询以及读取完整事件数组。
+
+其余 33 张表的保留依据如下，低显式引用次数不作为删除依据：
+
+| 表                                                                | 保留原因                                                                                                         |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `workspaces`                                                      | `created_by` 是审计来源；团队所有者可转移，个人所有者不可由普通成员替代；授权版本与离线策略影响撤权              |
+| `catalogs`、`documents`                                           | 目录结构、空间归属、排序和权限模式有独立语义；`workspace_id` 参与授权和复合外键，不仅是查询缓存                  |
+| `knowledge_preset_installations`                                  | `document_id` 通过整行读取判断预设仍在或已删除；安装标记永久保留以避免重复播种                                   |
+| `document_migration_snapshots`                                    | 保存迁移前后版本、步骤与内容证据，不以当前 Schema 定义替代历史记录                                               |
+| `api_idempotency_records`                                         | 请求摘要、原响应、状态码与期限共同保证重试语义                                                                   |
+| `document_favorites`、`document_recents`                          | 用户行为事实，无法从文档本身推导；时间用于排序或行为记录                                                         |
+| `document_shares`                                                 | `join_count` 是历史接受次数；当前 ACL 可被独立移除，无法据此无损还原；到期和撤销分别表达                         |
+| `document_generations`                                            | durable 序号、状态和 Schema/扩展声明定义协同写入边界                                                             |
+| `document_generation_checkpoints`、`document_version_checkpoints` | 实际重放会验证 `state_hash`，保留字节与校验值                                                                    |
+| `document_versions`                                               | 历史名称、类型、代次、序号、作者与时间不能从当前文档推导                                                         |
+| `collaboration_updates`                                           | `update_hash` 与 `source_update_hash` 分别用于规范化更新和原始客户端更新去重；压缩后字节可为空，仍需保留回执身份 |
+| `assets`                                                          | 声明大小用于预留配额，实际大小来自存储校验；上传状态和各时间表达不同阶段；文档删除后还需定位对象                 |
+| `asset_references`                                                | 记录指定代次/序号的资产与块关联，服务于历史读取、引用授权和清理                                                  |
+| `identity_profiles`                                               | 可信身份投影；`active` 直接参与授权，不能从最近活动推断                                                          |
+| `workspace_invitations`                                           | token 摘要、接受主体、接受/撤销/到期时间用于并发接受和重放保护                                                   |
+| `notifications`、`document_comments`                              | 通知需在资源删除后存续，评论提及列表用于返回和幂等比较；均非正文缓存                                             |
+| `resource_acl`、`role_permissions`、`authorization_events`        | 当前授权、策略覆盖与事务失效事件各有职责；来源、前后状态和租户/资源复合约束均保留                                |
+| `qa_sites`、`qa_site_sources`、`qa_site_documents`                | 业务修订和凭据修订有不同失效范围；审批记录中的 `workspace_id` 通过复合外键约束来源和文档归属                     |
+| `ai_conversations`、`ai_runs`                                     | 资料范围/配置/上下文修订是历史会话事实；序列、幂等键、租约、fencing、取消与状态保障重试和并发                    |
+| `ai_messages`、`ai_artifacts`、`ai_events`                        | 分阶段提交、生成尝试、审阅、写入回执与事件回放不能从当前 Run 状态重建                                            |
+| `ai_sessions`、`ai_image_jobs`                                    | 原生日志的计数参与一致性与乐观并发检查；图片任务记录结果未知的外部副作用，不能盲目重放                           |
+
+业务数据库升级时先停止旧服务实例，再显式执行 `pnpm --dir apps/app-server db:migrate` 并启动新版本；旧代码仍会写入被删除字段，不能混用。迁移不删除正文、协同日志、版本、附件、审计详情和队列状态。隔离 PGlite 回归覆盖空库迁移/重放、已有数据升级、待处理投影继续发布及新唯一约束；真实 PostgreSQL 与对象存储的运行链路需使用专用环境验证。
 
 ## 当前模块边界（2026-11-01）
 
@@ -22,7 +65,7 @@
 
 HTTP 错误响应统一采用 `shared/error.schema.ts`，此前文档、目录等接口的重复定义没有可选 `details`，现在与 root handler 对齐，可返回配额上限等业务详情。路径、operationId、请求约束和成功响应不变；OpenAPI 与前端客户端同步生成。
 
-文档内部进一步划分持久化职责：`DocumentHistoryRepository` 负责 Yjs 日志重放、历史检查点与安全压缩，`DocumentProjectionRepository` 负责投影租约、发布、重试和回填；消费者直接使用对应公开 API。`DocumentRepository` 保留元数据、生命周期、版本与 durable 写入事务，正文更新、版本、附件引用、提及通知及 outbox 仍原子提交。`createDocumentService(db, config, revoker)` 在模块内组装依赖。正文统计、资产扫描与内容指纹各有统一实现，协同代次初始化统一写入编辑正文与结构状态。
+文档内部进一步划分持久化职责：`DocumentHistoryRepository` 负责 Yjs 日志重放、历史检查点与安全压缩，离线 `projection:backfill --offline` 负责从 Yjs 重建 JSON；消费者通过文档公开 API 读取。`DocumentRepository` 保留元数据、生命周期、版本与 durable 写入事务，正文更新、版本、附件引用、提及通知及 generation JSON 仍原子提交。`createDocumentService(db, config, revoker)` 在模块内组装依赖。正文统计、资产扫描与内容指纹各有统一实现，协同代次初始化统一写入编辑正文与结构状态。
 
 OpenAPI 使用同一 Zod 定义生成 `ErrorResponse` 组件，447 处响应改为共享引用，Orval 因而无需为每个接口生成重复错误类型。运行时响应不受引用调整影响；`test:architecture` 同时覆盖共享引用、可空值和错误序列化。文档持久化综合回归入口为 `pnpm --filter @zhishu/app-server test:documents`，默认使用内存 PGlite。
 

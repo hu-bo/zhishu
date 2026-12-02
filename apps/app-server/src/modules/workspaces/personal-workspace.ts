@@ -17,7 +17,7 @@ async function findPersonalWorkspace(db: Pick<Database, "select">, owner: Worksp
       and(
         eq(workspaces.tenantId, owner.tenantId),
         eq(workspaces.kind, "personal"),
-        eq(workspaces.personalOwnerId, owner.identityId),
+        eq(workspaces.createdBy, owner.identityId),
       ),
     )
     .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
@@ -42,7 +42,6 @@ export async function ensurePersonalWorkspace(
     tenantId: owner.tenantId,
     name: "个人空间",
     kind: "personal",
-    personalOwnerId: owner.identityId,
     ownerIdentityId: owner.identityId,
     createdBy: owner.identityId,
   });

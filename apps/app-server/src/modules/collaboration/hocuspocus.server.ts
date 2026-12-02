@@ -1208,7 +1208,7 @@ export function createCollaborationServer(
                   durableSeq: active.durableSeq,
                   schemaVersion: active.schemaVersion,
                   extensions: active.extensions,
-                  snapshotRevision: Math.max(1, active.durableSeq),
+
                   content,
                 },
                 structureRevision: state.revision,

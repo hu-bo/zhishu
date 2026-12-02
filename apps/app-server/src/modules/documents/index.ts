@@ -145,17 +145,8 @@ export async function documentsModule(
   await app.register(async (scope) => publicShareRoutes(scope, shares));
 }
 
-export {
-  insertProjectionOutbox,
-  DocumentProjectionRepository,
-} from "./document-projection.repository.js";
 export { DocumentHistoryRepository } from "./document-history.repository.js";
-export {
-  hashDocumentContent,
-  summarizeDocumentContent,
-  collectAssetReferences,
-} from "./document-content.js";
+export { collectAssetReferences } from "./document-content.js";
 export { createCollaborationStateFromContent } from "../collaboration/document-state.js";
 
 export { DocumentRepository } from "./document.repository.js";
-export { DocumentProjectionWorker } from "./projection-worker.js";

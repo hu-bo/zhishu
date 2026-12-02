@@ -35,7 +35,6 @@ export const workspaces = pgTable(
       .$type<"personal" | "team" | "unclassified">()
       .notNull()
       .default("unclassified"),
-    personalOwnerId: text("personal_owner_id"),
     ownerIdentityId: text("owner_identity_id"),
     authorizationRevision: integer("authorization_revision").notNull().default(1),
     offlineCacheAllowed: boolean("offline_cache_allowed").notNull().default(true),
@@ -49,7 +48,7 @@ export const workspaces = pgTable(
     check("workspaces_kind_check", sql`${table.kind} in ('personal', 'team', 'unclassified')`),
     check(
       "workspaces_personal_owner_check",
-      sql`(${table.kind} = 'personal' and ${table.personalOwnerId} is not null and length(btrim(${table.personalOwnerId})) > 0 and ${table.personalOwnerId} = ${table.createdBy}) or (${table.kind} <> 'personal' and ${table.personalOwnerId} is null)`,
+      sql`${table.kind} <> 'personal' or length(btrim(${table.createdBy})) > 0`,
     ),
   ],
 );
@@ -183,7 +182,6 @@ export const documentAuditEvents = pgTable(
     tenantId: text("tenant_id").notNull(),
     actorIdentityId: text("actor_identity_id").notNull(),
     action: text("action").notNull(),
-    resourceType: text("resource_type").notNull().default("document"),
     resourceId: text("resource_id").notNull(),
     generationId: text("generation_id"),
     requestId: text("request_id"),
@@ -195,7 +193,6 @@ export const documentAuditEvents = pgTable(
       "document_audit_events_action_check",
       sql`${table.action} in ('document.created', 'document.imported', 'document.exported', 'document.content-updated', 'document.collaboration-enabled', 'document.copied', 'document.title-updated', 'document.archived', 'document.trashed', 'document.restored', 'document.permanently-deleted', 'document.version-created', 'document.version-restored', 'document.acl-updated', 'document.acl-removed', 'document.schema-migrated', 'document.block-ids-repaired', 'document.share-created', 'document.share-revoked')`,
     ),
-    check("document_audit_events_resource_type_check", sql`${table.resourceType} = 'document'`),
     index("document_audit_events_tenant_created_idx").on(table.tenantId, table.createdAt, table.id),
     index("document_audit_events_request_idx").on(
       table.tenantId,
@@ -377,36 +374,29 @@ export const documentGenerations = pgTable(
       .default([]),
     status: text("status").notNull().default("active"),
     durableSeq: bigint("durable_seq", { mode: "number" }).notNull().default(0),
+    content: jsonb("content")
+      .$type<DocumentContent>()
+      .notNull()
+      .default({ type: "doc", content: [] }),
+    projectedAt: timestamp("projected_at", { withTimezone: true }).defaultNow().notNull(),
+    checkpointSeq: bigint("checkpoint_seq", { mode: "number" }),
+    checkpointStateBytes: bytea("checkpoint_state_bytes"),
+    checkpointStateHash: text("checkpoint_state_hash"),
+    checkpointCreatedAt: timestamp("checkpoint_created_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    check("document_generations_seq_check", sql`${table.durableSeq} >= 0`),
+    check(
+      "document_generations_checkpoint_check",
+      sql`num_nonnulls(${table.checkpointSeq}, ${table.checkpointStateBytes}, ${table.checkpointStateHash}, ${table.checkpointCreatedAt}) = 0 or (num_nonnulls(${table.checkpointSeq}, ${table.checkpointStateBytes}, ${table.checkpointStateHash}, ${table.checkpointCreatedAt}) = 4 and ${table.checkpointSeq} >= 0 and ${table.checkpointSeq} <= ${table.durableSeq})`,
+    ),
+
     uniqueIndex("document_generations_document_id_id_uq").on(table.documentId, table.id),
     uniqueIndex("document_generations_one_active_per_document_uq")
       .on(table.documentId)
       .where(sql`${table.status} = 'active'`),
     index("document_generations_document_created_idx").on(table.documentId, table.createdAt),
-  ],
-);
-
-export const documentGenerationCheckpoints = pgTable(
-  "document_generation_checkpoints",
-  {
-    documentId: text("document_id").notNull(),
-    generationId: text("generation_id").notNull(),
-    durableSeq: bigint("durable_seq", { mode: "number" }).notNull(),
-    stateBytes: bytea("state_bytes").notNull(),
-    stateHash: text("state_hash").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.documentId, table.generationId] }),
-    foreignKey({
-      columns: [table.documentId, table.generationId],
-      foreignColumns: [documentGenerations.documentId, documentGenerations.id],
-      name: "document_generation_checkpoints_generation_fk",
-    }).onDelete("cascade"),
-    check("document_generation_checkpoints_durable_seq_check", sql`${table.durableSeq} >= 0`),
-    index("document_generation_checkpoints_document_idx").on(table.documentId, table.durableSeq),
   ],
 );
 
@@ -421,9 +411,17 @@ export const documentVersions = pgTable(
     kind: text("kind").notNull().default("named"),
     durableSeq: bigint("durable_seq", { mode: "number" }).notNull(),
     createdBy: text("created_by").notNull(),
+    checkpointStateBytes: bytea("checkpoint_state_bytes"),
+    checkpointStateHash: text("checkpoint_state_hash"),
+    checkpointCreatedAt: timestamp("checkpoint_created_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    check(
+      "document_versions_checkpoint_check",
+      sql`num_nonnulls(${table.checkpointStateBytes}, ${table.checkpointStateHash}, ${table.checkpointCreatedAt}) in (0, 3)`,
+    ),
+
     foreignKey({
       columns: [table.tenantId, table.documentId],
       foreignColumns: [documents.tenantId, documents.id],
@@ -451,15 +449,6 @@ export const documentVersions = pgTable(
     ),
   ],
 );
-
-export const documentVersionCheckpoints = pgTable("document_version_checkpoints", {
-  versionId: text("version_id")
-    .primaryKey()
-    .references(() => documentVersions.id, { onDelete: "cascade" }),
-  stateBytes: bytea("state_bytes").notNull(),
-  stateHash: text("state_hash").notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-});
 
 export const collaborationUpdates = pgTable(
   "collaboration_updates",
@@ -497,99 +486,6 @@ export const collaborationUpdates = pgTable(
   ],
 );
 
-export const documentProjectionSnapshots = pgTable(
-  "document_projection_snapshots",
-  {
-    tenantId: text("tenant_id").notNull(),
-    documentId: text("document_id").notNull(),
-    generationId: text("generation_id").notNull(),
-    durableSeq: bigint("durable_seq", { mode: "number" }).notNull(),
-    snapshotRevision: integer("snapshot_revision").notNull(),
-    content: jsonb("content").$type<DocumentContent>().notNull(),
-    contentHash: text("content_hash").notNull(),
-    blockCount: integer("block_count").notNull(),
-    textLength: integer("text_length").notNull(),
-    assetCount: integer("asset_count").notNull(),
-    projectedAt: timestamp("projected_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.tenantId, table.documentId, table.generationId] }),
-    foreignKey({
-      columns: [table.tenantId, table.documentId],
-      foreignColumns: [documents.tenantId, documents.id],
-      name: "document_projection_snapshots_tenant_document_fk",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.documentId, table.generationId],
-      foreignColumns: [documentGenerations.documentId, documentGenerations.id],
-      name: "document_projection_snapshots_generation_fk",
-    }).onDelete("cascade"),
-    check("document_projection_snapshots_seq_check", sql`${table.durableSeq} >= 0`),
-    check("document_projection_snapshots_revision_check", sql`${table.snapshotRevision} > 0`),
-    check(
-      "document_projection_snapshots_summary_check",
-      sql`${table.blockCount} >= 0 and ${table.textLength} >= 0 and ${table.assetCount} >= 0`,
-    ),
-  ],
-);
-
-export const documentOutbox = pgTable(
-  "document_outbox",
-  {
-    id: uuid("id").defaultRandom().primaryKey(),
-    tenantId: text("tenant_id").notNull(),
-    documentId: text("document_id").notNull(),
-    generationId: text("generation_id").notNull(),
-    durableSeq: bigint("durable_seq", { mode: "number" }).notNull(),
-    eventType: text("event_type").notNull().default("document.update"),
-    updateHash: text("update_hash").notNull(),
-    contentChanged: boolean("content_changed").notNull(),
-    summary: jsonb("summary")
-      .$type<{ blockCount: number; textLength: number; assetCount: number }>()
-      .notNull(),
-    snapshotContent: jsonb("snapshot_content").$type<DocumentContent>(),
-    contentHash: text("content_hash"),
-    status: text("status").notNull().default("pending"),
-    attempts: integer("attempts").notNull().default(0),
-    availableAt: timestamp("available_at", { withTimezone: true }).defaultNow().notNull(),
-    leaseUntil: timestamp("lease_until", { withTimezone: true }),
-    leaseToken: uuid("lease_token"),
-    lastErrorCode: text("last_error_code"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    processedAt: timestamp("processed_at", { withTimezone: true }),
-  },
-  (table) => [
-    foreignKey({
-      columns: [table.tenantId, table.documentId],
-      foreignColumns: [documents.tenantId, documents.id],
-      name: "document_outbox_tenant_document_fk",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.documentId, table.generationId],
-      foreignColumns: [documentGenerations.documentId, documentGenerations.id],
-      name: "document_outbox_generation_fk",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.generationId, table.durableSeq],
-      foreignColumns: [collaborationUpdates.generationId, collaborationUpdates.durableSeq],
-      name: "document_outbox_update_fk",
-    }).onDelete("cascade"),
-    check("document_outbox_seq_check", sql`${table.durableSeq} > 0`),
-    check("document_outbox_event_type_check", sql`${table.eventType} = 'document.update'`),
-    check(
-      "document_outbox_status_check",
-      sql`${table.status} in ('pending', 'processing', 'done', 'dead')`,
-    ),
-    check("document_outbox_attempts_check", sql`${table.attempts} >= 0`),
-    uniqueIndex("document_outbox_generation_seq_type_uq").on(
-      table.generationId,
-      table.durableSeq,
-      table.eventType,
-    ),
-    index("document_outbox_ready_idx").on(table.status, table.availableAt, table.createdAt),
-  ],
-);
-
 // Keep asset rows through document purge so the object sweeper can still find each private object key.
 export const assets = pgTable(
   "assets",
@@ -600,18 +496,17 @@ export const assets = pgTable(
     objectKey: text("object_key").notNull(),
     fileName: text("file_name").notNull(),
     mediaType: text("media_type").notNull(),
-    declaredSize: integer("declared_size").notNull(),
-    actualSize: integer("actual_size"),
+    // Reserves the requested bytes until completion verifies the object size.
+    actualSize: integer("actual_size").notNull(),
     sha256: text("sha256"),
     status: text("status").notNull().default("uploading"),
     createdBy: text("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     uploadExpiresAt: timestamp("upload_expires_at", { withTimezone: true }).notNull(),
-    uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table) => [
-    check("assets_size_check", sql`${table.declaredSize} > 0 and ${table.actualSize} >= 0`),
+    check("assets_size_check", sql`${table.actualSize} > 0`),
     check(
       "assets_status_check",
       sql`${table.status} in ('uploading', 'receiving', 'uploaded', 'ready', 'cancelled', 'failed')`,

@@ -5,8 +5,6 @@ import {
   documents,
   documentGenerations,
   documentVersions,
-  documentGenerationCheckpoints,
-  documentVersionCheckpoints,
   collaborationUpdates,
 } from "../../../database/schema/index.js";
 const yjsReplayPageSize = 16;
@@ -48,21 +46,20 @@ export class DocumentHistoryRepository {
     if (input.versionId) {
       const [snapshot] = await this.db
         .select({
-          stateBytes: documentVersionCheckpoints.stateBytes,
-          stateHash: documentVersionCheckpoints.stateHash,
+          stateBytes: documentVersions.checkpointStateBytes,
+          stateHash: documentVersions.checkpointStateHash,
         })
-        .from(documentVersionCheckpoints)
-        .innerJoin(documentVersions, eq(documentVersions.id, documentVersionCheckpoints.versionId))
+        .from(documentVersions)
         .where(
           and(
-            eq(documentVersionCheckpoints.versionId, input.versionId),
+            eq(documentVersions.id, input.versionId),
             eq(documentVersions.documentId, input.documentId),
             eq(documentVersions.generationId, input.generationId),
             eq(documentVersions.durableSeq, input.targetSeq),
           ),
         )
         .limit(1);
-      if (snapshot) {
+      if (snapshot?.stateBytes) {
         if (createHash("sha256").update(snapshot.stateBytes).digest("hex") !== snapshot.stateHash) {
           throw new Error("Version checkpoint checksum does not match");
         }
@@ -73,20 +70,20 @@ export class DocumentHistoryRepository {
     if (!checkpointBytes) {
       const [checkpoint] = await this.db
         .select({
-          durableSeq: documentGenerationCheckpoints.durableSeq,
-          stateBytes: documentGenerationCheckpoints.stateBytes,
-          stateHash: documentGenerationCheckpoints.stateHash,
+          durableSeq: documentGenerations.checkpointSeq,
+          stateBytes: documentGenerations.checkpointStateBytes,
+          stateHash: documentGenerations.checkpointStateHash,
         })
-        .from(documentGenerationCheckpoints)
+        .from(documentGenerations)
         .where(
           and(
-            eq(documentGenerationCheckpoints.documentId, input.documentId),
-            eq(documentGenerationCheckpoints.generationId, input.generationId),
-            lte(documentGenerationCheckpoints.durableSeq, input.targetSeq),
+            eq(documentGenerations.documentId, input.documentId),
+            eq(documentGenerations.id, input.generationId),
+            lte(documentGenerations.checkpointSeq, input.targetSeq),
           ),
         )
         .limit(1);
-      if (checkpoint) {
+      if (checkpoint?.stateBytes && checkpoint.durableSeq !== null) {
         if (
           createHash("sha256").update(checkpoint.stateBytes).digest("hex") !== checkpoint.stateHash
         ) {
@@ -143,16 +140,9 @@ export class DocumentHistoryRepository {
         documentId: documentGenerations.documentId,
         generationId: documentGenerations.id,
         durableSeq: documentGenerations.durableSeq,
-        checkpointSeq: documentGenerationCheckpoints.durableSeq,
+        checkpointSeq: documentGenerations.checkpointSeq,
       })
       .from(documentGenerations)
-      .leftJoin(
-        documentGenerationCheckpoints,
-        and(
-          eq(documentGenerationCheckpoints.documentId, documentGenerations.documentId),
-          eq(documentGenerationCheckpoints.generationId, documentGenerations.id),
-        ),
-      )
       .orderBy(asc(documentGenerations.documentId), asc(documentGenerations.createdAt));
     return rows;
   }
@@ -164,15 +154,11 @@ export class DocumentHistoryRepository {
     return this.db
       .select({ versionId: documentVersions.id, durableSeq: documentVersions.durableSeq })
       .from(documentVersions)
-      .leftJoin(
-        documentVersionCheckpoints,
-        eq(documentVersionCheckpoints.versionId, documentVersions.id),
-      )
       .where(
         and(
           eq(documentVersions.generationId, generationId),
           lte(documentVersions.durableSeq, throughSeq),
-          isNull(documentVersionCheckpoints.versionId),
+          isNull(documentVersions.checkpointStateBytes),
         ),
       )
       .orderBy(asc(documentVersions.durableSeq), asc(documentVersions.id));
@@ -198,7 +184,10 @@ export class DocumentHistoryRepository {
       if (!document) return { status: "not-found" };
 
       const [generation] = await tx
-        .select({ durableSeq: documentGenerations.durableSeq })
+        .select({
+          durableSeq: documentGenerations.durableSeq,
+          checkpointSeq: documentGenerations.checkpointSeq,
+        })
         .from(documentGenerations)
         .where(
           and(
@@ -211,17 +200,7 @@ export class DocumentHistoryRepository {
       if (!generation) return { status: "not-found" };
       if (generation.durableSeq !== input.durableSeq) return { status: "conflict" };
 
-      const [existingCheckpoint] = await tx
-        .select({ durableSeq: documentGenerationCheckpoints.durableSeq })
-        .from(documentGenerationCheckpoints)
-        .where(
-          and(
-            eq(documentGenerationCheckpoints.documentId, input.documentId),
-            eq(documentGenerationCheckpoints.generationId, input.generationId),
-          ),
-        )
-        .limit(1);
-      if (existingCheckpoint && existingCheckpoint.durableSeq > input.durableSeq) {
+      if (generation.checkpointSeq !== null && generation.checkpointSeq > input.durableSeq) {
         return { status: "conflict" };
       }
 
@@ -231,15 +210,11 @@ export class DocumentHistoryRepository {
       const missingVersions = await tx
         .select({ versionId: documentVersions.id })
         .from(documentVersions)
-        .leftJoin(
-          documentVersionCheckpoints,
-          eq(documentVersionCheckpoints.versionId, documentVersions.id),
-        )
         .where(
           and(
             eq(documentVersions.generationId, input.generationId),
             lte(documentVersions.durableSeq, input.durableSeq),
-            isNull(documentVersionCheckpoints.versionId),
+            isNull(documentVersions.checkpointStateBytes),
           ),
         );
       if (missingVersions.some((version) => !suppliedSnapshots.has(version.versionId))) {
@@ -272,42 +247,30 @@ export class DocumentHistoryRepository {
       }
 
       const createdAt = new Date();
-      if (input.versionCheckpoints.length > 0) {
+      for (const checkpoint of input.versionCheckpoints) {
         await tx
-          .insert(documentVersionCheckpoints)
-          .values(
-            input.versionCheckpoints.map((checkpoint) => ({
-              versionId: checkpoint.versionId,
-              stateBytes: Buffer.from(checkpoint.stateBytes),
-              stateHash: createHash("sha256").update(checkpoint.stateBytes).digest("hex"),
-              createdAt,
-            })),
-          )
-          .onConflictDoNothing();
+          .update(documentVersions)
+          .set({
+            checkpointStateBytes: Buffer.from(checkpoint.stateBytes),
+            checkpointStateHash: createHash("sha256").update(checkpoint.stateBytes).digest("hex"),
+            checkpointCreatedAt: createdAt,
+          })
+          .where(
+            and(
+              eq(documentVersions.id, checkpoint.versionId),
+              isNull(documentVersions.checkpointStateBytes),
+            ),
+          );
       }
-      const stateHash = createHash("sha256").update(input.stateBytes).digest("hex");
       await tx
-        .insert(documentGenerationCheckpoints)
-        .values({
-          documentId: input.documentId,
-          generationId: input.generationId,
-          durableSeq: input.durableSeq,
-          stateBytes: Buffer.from(input.stateBytes),
-          stateHash,
-          createdAt,
+        .update(documentGenerations)
+        .set({
+          checkpointSeq: input.durableSeq,
+          checkpointStateBytes: Buffer.from(input.stateBytes),
+          checkpointStateHash: createHash("sha256").update(input.stateBytes).digest("hex"),
+          checkpointCreatedAt: createdAt,
         })
-        .onConflictDoUpdate({
-          target: [
-            documentGenerationCheckpoints.documentId,
-            documentGenerationCheckpoints.generationId,
-          ],
-          set: {
-            durableSeq: input.durableSeq,
-            stateBytes: Buffer.from(input.stateBytes),
-            stateHash,
-            createdAt,
-          },
-        });
+        .where(eq(documentGenerations.id, input.generationId));
 
       const [prunable] = await tx
         .select({

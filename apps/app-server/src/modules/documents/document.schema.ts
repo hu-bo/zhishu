@@ -117,7 +117,6 @@ export const documentContentSchema = z
       .regex(/^gen_[A-Za-z0-9_-]{1,64}$/)
       .nullable(),
     durableSeq: z.number().int().nonnegative().nullable(),
-    snapshotRevision: z.number().int().positive(),
     content: z.unknown(),
   })
   .strict();

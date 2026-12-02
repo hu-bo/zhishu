@@ -472,7 +472,8 @@ const documentSnapshotProperties = {
   documentId: Type.String({ pattern: "^doc_[A-Za-z0-9_-]{1,64}$" }),
   schemaVersion: Type.Integer({ minimum: 1, default: 1 }),
   extensions: Type.Array(ExtensionRequirementSchema, { maxItems: 128, default: [] }),
-  snapshotRevision: Type.Integer({ minimum: 1 }),
+  // Legacy 0.1 inputs may carry this field; generationId/durableSeq identify new snapshots.
+  snapshotRevision: Type.Optional(Type.Integer({ minimum: 1 })),
   content: Type.Ref(DocumentContentSchema),
 };
 

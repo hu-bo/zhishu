@@ -71,13 +71,13 @@ try {
     objectKey: `smoke/${token}`,
     fileName: "smoke.png",
     mediaType: "image/png",
-    declaredSize: 16,
+
     actualSize: 16,
     sha256: "a".repeat(64),
     status: "ready",
     createdBy: principal.identityId,
     uploadExpiresAt: new Date(now.getTime() + 60_000),
-    uploadedAt: now,
+
     completedAt: now,
   });
 

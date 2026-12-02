@@ -494,7 +494,7 @@ export class DocumentService {
       extensions: document.extensions,
       generationId: document.generationId,
       durableSeq: snapshot.durableSeq,
-      snapshotRevision: snapshot.snapshotRevision,
+
       content: snapshot.content,
     };
   }

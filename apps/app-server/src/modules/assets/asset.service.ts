@@ -105,7 +105,7 @@ export class AssetService {
       documentId: asset.documentId,
       fileName: asset.fileName,
       mediaType: asset.mediaType as (typeof supportedAssetMediaTypes)[number],
-      size: asset.declaredSize,
+      size: asset.actualSize,
       uploadExpiresAt: asset.uploadExpiresAt.toISOString(),
       // The bytes go straight from the browser to the bucket; only completion comes back here.
       uploadUrl: await storage.createUploadUrl({
@@ -152,7 +152,7 @@ export class AssetService {
         cause: error,
       });
     }
-    if (object.size !== current.declaredSize || object.sha256 !== sha256) {
+    if (object.size !== current.actualSize || object.sha256 !== sha256) {
       throw new DomainError("VALIDATION_ERROR", "Stored object does not match the upload session");
     }
     const mediaType = current.mediaType as (typeof supportedAssetMediaTypes)[number];

@@ -15,11 +15,7 @@ import { identityRoutes } from "./modules/identity/identity.routes.js";
 import { registerIdentityGuard } from "./modules/identity/index.js";
 import { AuthServiceIdentityService } from "./modules/identity/auth-service-authenticator.js";
 import { MockIdentityService } from "./modules/identity/identity.service.js";
-import {
-  documentsModule,
-  DocumentProjectionRepository,
-  DocumentProjectionWorker,
-} from "./modules/documents/index.js";
+import { documentsModule } from "./modules/documents/index.js";
 import { assetsModule } from "./modules/assets/index.js";
 import { databasePlugin } from "./plugins/database.js";
 import { registerErrorHandlers } from "./plugins/errors.js";
@@ -162,12 +158,6 @@ export async function buildApp(
       );
       app.addHook("onReady", async () => permissionWorker.start());
       app.addHook("preClose", async () => permissionWorker.stop());
-      const projectionWorker = new DocumentProjectionWorker(
-        new DocumentProjectionRepository(app.db),
-        (err) => app.log.error({ err }, "Document projection task failed"),
-      );
-      app.addHook("onReady", async () => projectionWorker.start());
-      app.addHook("preClose", async () => projectionWorker.stop());
       app.addHook("onReady", async () => ai.start());
     }
     app.addHook("preClose", async () => ai.stop());

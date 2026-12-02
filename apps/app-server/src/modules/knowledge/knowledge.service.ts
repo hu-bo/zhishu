@@ -13,7 +13,6 @@ import {
   documentAuditEvents,
   documentShares,
   documentGenerations,
-  documentProjectionSnapshots,
   knowledgePresetInstallations,
   workspaces,
   resourceAcl,
@@ -36,7 +35,7 @@ import {
   type TransferRequest,
 } from "../catalogs/index.js";
 import type { KnowledgeMoveInput, KnowledgeSearchInput } from "./knowledge.schema.js";
-import { insertProjectionOutbox, createCollaborationStateFromContent } from "../documents/index.js";
+import { createCollaborationStateFromContent } from "../documents/index.js";
 import { requireWorkspaceOrganizer } from "../authorization/permissions.js";
 
 function readable(principal: Principal) {
@@ -202,7 +201,7 @@ export class KnowledgeService {
         when 'mention' then '@' || (value#>>'{attrs,label}')
         when 'statusTag' then case value#>>'{attrs,status}' ${statusLabels} end
       end, ' ')
-      from jsonb_path_query(${documentProjectionSnapshots.content},
+      from jsonb_path_query(${documentGenerations.content},
         'strict $.** ? (@.type() == "object" && (@.type == "text" || @.type == "horizontalRule" || @.type == "statusTag" || @.type == "mention"))') as value), '')`;
     const pattern = `%${input.q.replace(/[\\%_]/gu, "\\$&")}%`;
     const titleMatch = ilike(documents.title, pattern);
@@ -231,14 +230,6 @@ export class KnowledgeService {
         and(
           eq(documentGenerations.documentId, documents.id),
           eq(documentGenerations.status, "active"),
-        ),
-      )
-      .leftJoin(
-        documentProjectionSnapshots,
-        and(
-          eq(documentProjectionSnapshots.tenantId, documents.tenantId),
-          eq(documentProjectionSnapshots.documentId, documents.id),
-          eq(documentProjectionSnapshots.generationId, documentGenerations.id),
         ),
       )
       .where(
@@ -376,8 +367,7 @@ export class KnowledgeService {
           });
         await requireDocumentManager(tx, principal.tenantId, documentId);
         // Preset documents are collaborative from the start: seed the initial Yjs
-        // update plus a projection outbox entry so the document opens in the live
-        // editor immediately (mirrors repository.create with an initial update).
+        // update and its JSON projection atomically.
         const updateBytes = createCollaborationStateFromContent(content);
         const updateHash = createHash("sha256").update(updateBytes).digest("hex");
         await tx.insert(documentGenerations).values({
@@ -385,6 +375,7 @@ export class KnowledgeService {
           documentId,
           schemaVersion: CURRENT_DOCUMENT_SCHEMA_VERSION,
           durableSeq: 1,
+          content,
         });
         await tx.insert(collaborationUpdates).values({
           documentId,
@@ -394,15 +385,6 @@ export class KnowledgeService {
           updateBytes: Buffer.from(updateBytes),
           durableSeq: 1,
           createdBy: principal.identityId,
-        });
-        await insertProjectionOutbox(tx, {
-          tenantId: principal.tenantId,
-          documentId,
-          generationId,
-          durableSeq: 1,
-          updateHash,
-          contentChanged: true,
-          content,
         });
         await tx.insert(knowledgePresetInstallations).values({
           tenantId: principal.tenantId,

@@ -1,4 +1,7 @@
 import type { Pool, PoolClient } from "pg";
+import { asc, eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { aiSessions } from "../../../database/schema/index.js";
 import {
   assertContiguous,
   assertStoredId,
@@ -31,6 +34,22 @@ interface Stored {
   next_seq: string;
 }
 
+const statColumns = {
+  id: sql<SessionId>`${aiSessions.id}`,
+  header: sql<SessionHeader>`${aiSessions.header}`,
+  eventCount: aiSessions.nextSeq,
+};
+
+function sessionStat(row: { id: SessionId; header: SessionHeader; eventCount: number }) {
+  assertStoredId(row.id, row.header);
+  assertVersion(row.header);
+  return {
+    header: row.header,
+    eventCount: row.eventCount,
+    revision: SessionPersistenceRevision(String(row.eventCount)),
+  };
+}
+
 /**
  * Native session log identity is derivable: `ws_<conversation-32hex>_<revision>`.
  * Persistence rows carry tenant/conversation/contextRevision so product tables can
@@ -52,6 +71,7 @@ export function postgresNativeSessionPersistence(
   pool: Pool,
   onAppendError?: (sessionId: string, error: unknown) => void,
 ): new (ctx: Context) => SessionPersistence {
+  const db = drizzle(pool);
   return class PostgresNativeSessionPersistence extends SessionPersistence {
     private handles = new Set<SessionHandle>();
     private writers = new Map<string, SessionHandle>();
@@ -242,26 +262,16 @@ export function postgresNativeSessionPersistence(
       );
     }
     async stat(id: SessionId) {
-      const result = await pool.query<Stored>(
-        "select header,inherited_event_count,events,next_seq from ai_sessions where id=$1",
-        [id],
-      );
-      const row = result.rows[0];
-      if (!row) return undefined;
-      assertStoredId(id, row.header);
-      assertVersion(row.header);
-      return {
-        header: row.header,
-        eventCount: Number(row.next_seq),
-        revision: SessionPersistenceRevision(String(row.next_seq)),
-      };
+      const [row] = await db.select(statColumns).from(aiSessions).where(eq(aiSessions.id, id));
+      return row && sessionStat(row);
     }
     async list() {
-      const result = await pool.query<{ id: SessionId }>(
-        "select id from ai_sessions order by id limit 1000",
-      );
-      const snapshots = await Promise.all(result.rows.map((r) => this.stat(r.id)));
-      return snapshots.filter((s) => s !== undefined);
+      const rows = await db
+        .select(statColumns)
+        .from(aiSessions)
+        .orderBy(asc(aiSessions.id))
+        .limit(1000);
+      return rows.map(sessionStat);
     }
   };
 }

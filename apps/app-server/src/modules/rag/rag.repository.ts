@@ -17,12 +17,7 @@ import {
 } from "drizzle-orm";
 import type { DocumentContent, DocumentSnapshot } from "@zhishu/document-contracts";
 import type { Database } from "../../../database/index.js";
-import {
-  documentGenerations,
-  documentIndexes,
-  documentProjectionSnapshots,
-  documents,
-} from "../../../database/schema/index.js";
+import { documentGenerations, documentIndexes, documents } from "../../../database/schema/index.js";
 
 export interface IndexJob {
   tenantId: string;
@@ -34,7 +29,6 @@ export interface IndexJob {
   durableSeq: string | null;
   metadataRevision: number | null;
   schemaVersion: number;
-  snapshotRevision: number;
   extensions: DocumentSnapshot["extensions"];
   content: DocumentContent;
 }
@@ -46,7 +40,6 @@ export interface PublishedIndex {
   metadataRevision: number | null;
   configFingerprint: string | null;
   snapshotId: string | null;
-  chunkCount: number;
   lastErrorCode: string | null;
 }
 
@@ -120,10 +113,10 @@ export class RagRepository {
       documentTitle: active ? candidate.docTitle : null,
       leaseToken,
       generationId: candidate.generationId,
-      durableSeq: candidate.generationDurableSeq === null ? null : String(candidate.generationDurableSeq),
+      durableSeq:
+        candidate.generationDurableSeq === null ? null : String(candidate.generationDurableSeq),
       metadataRevision: candidate.docMetadataRevision,
       schemaVersion: candidate.schemaVersion as number,
-      snapshotRevision: candidate.snapshotRevision as number,
       extensions: candidate.extensions ?? [],
       content: candidate.content as DocumentContent,
     };
@@ -150,8 +143,7 @@ export class RagRepository {
         generationDurableSeq: documentGenerations.durableSeq,
         schemaVersion: documentGenerations.schemaVersion,
         extensions: documentGenerations.extensions,
-        snapshotRevision: documentProjectionSnapshots.snapshotRevision,
-        content: documentProjectionSnapshots.content,
+        content: documentGenerations.content,
       })
       .from(documentIndexes)
       .leftJoin(
@@ -168,14 +160,6 @@ export class RagRepository {
           eq(documentGenerations.status, "active"),
         ),
       )
-      .leftJoin(
-        documentProjectionSnapshots,
-        and(
-          eq(documentProjectionSnapshots.tenantId, documents.tenantId),
-          eq(documentProjectionSnapshots.documentId, documents.id),
-          eq(documentProjectionSnapshots.generationId, documentGenerations.id),
-        ),
-      )
       .where(
         and(
           or(isNull(documentIndexes.leaseUntil), lt(documentIndexes.leaseUntil, now)),
@@ -190,7 +174,7 @@ export class RagRepository {
             isNull(documents.id),
             ne(documents.status, "active"),
             and(
-              eq(documentProjectionSnapshots.durableSeq, documentGenerations.durableSeq),
+              sql`${documentGenerations.id} is not null`,
               or(
                 isNull(documentIndexes.activeIndexVersion),
                 distinctFrom(documentIndexes.generationId, documentGenerations.id),
@@ -199,7 +183,7 @@ export class RagRepository {
                 distinctFrom(documentIndexes.configFingerprint, sql`${fingerprint}`),
               ),
               or(
-                lt(documentProjectionSnapshots.projectedAt, new Date(now.getTime() - quietMs)),
+                lt(documentGenerations.projectedAt, new Date(now.getTime() - quietMs)),
                 lt(documentIndexes.updatedAt, new Date(now.getTime() - maxWaitMs)),
               ),
             ),
@@ -223,11 +207,7 @@ export class RagRepository {
     return candidate;
   }
 
-  async publish(
-    job: IndexJob,
-    fingerprint: string,
-    summary: { snapshotId: string; chunkCount: number },
-  ) {
+  async publish(job: IndexJob, fingerprint: string, summary: { snapshotId: string }) {
     // Without a live lease snapshot the publish condition can never match (SQL NULL comparisons).
     if (
       job.workspaceId === null ||
@@ -246,7 +226,6 @@ export class RagRepository {
         metadataRevision: job.metadataRevision,
         configFingerprint: fingerprint,
         snapshotId: summary.snapshotId,
-        chunkCount: summary.chunkCount,
         leaseToken: null,
         leaseUntil: null,
         attempts: 0,
@@ -330,7 +309,9 @@ export class RagRepository {
         leaseToken: documentIndexes.leaseToken,
       })
       .from(documentIndexes)
-      .where(and(eq(documentIndexes.tenantId, tenantId), eq(documentIndexes.documentId, documentId)))
+      .where(
+        and(eq(documentIndexes.tenantId, tenantId), eq(documentIndexes.documentId, documentId)),
+      )
       .limit(1);
     if (!row) return [];
     return [
@@ -349,10 +330,11 @@ export class RagRepository {
         metadataRevision: documentIndexes.metadataRevision,
         configFingerprint: documentIndexes.configFingerprint,
         snapshotId: documentIndexes.snapshotId,
-        chunkCount: documentIndexes.chunkCount,
         lastErrorCode: documentIndexes.lastErrorCode,
       })
       .from(documentIndexes)
-      .where(and(eq(documentIndexes.tenantId, tenantId), inArray(documentIndexes.documentId, [...ids])));
+      .where(
+        and(eq(documentIndexes.tenantId, tenantId), inArray(documentIndexes.documentId, [...ids])),
+      );
   }
 }

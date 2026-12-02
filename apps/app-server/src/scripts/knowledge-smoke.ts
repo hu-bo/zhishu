@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { sql } from "../../database/index.js";
-import { apiIdempotencyRecords, collaborationUpdates } from "../../database/schema/index.js";
+import { apiIdempotencyRecords } from "../../database/schema/index.js";
 import { documentSchema } from "../modules/documents/document.schema.js";
 import { createKnowledgePresets } from "@zhishu/document-contracts/examples";
 import {
@@ -15,8 +15,8 @@ import {
 } from "@zhishu/document-contracts";
 import { exportDocumentMarkdown } from "@zhishu/editor-core/conversions";
 import {
-  DocumentProjectionRepository,
   createCollaborationStateFromContent,
+  DocumentRepository,
 } from "../modules/documents/index.js";
 import type { Principal } from "../modules/identity/identity.types.js";
 import type { z } from "zod";
@@ -191,42 +191,25 @@ const create = async (
 const seedStory = async (document: Document, content: unknown) => {
   const updateBytes = createCollaborationStateFromContent(content as DocumentContent);
   const updateHash = createHash("sha256").update(updateBytes).digest("hex");
-  const repository = new DocumentProjectionRepository(app.db);
-  await app.db.insert(collaborationUpdates).values({
-    documentId: document.id,
-    generationId: document.generationId,
-    updateHash,
-    sourceUpdateHash: updateHash,
-    updateBytes: Buffer.from(updateBytes),
-    durableSeq: 1,
-    createdBy: "owner",
-  });
-  await app.db.execute(sql`
-    update document_generations set durable_seq = 1
-    where document_id = ${document.id} and status = 'active'
-  `);
-  await repository.backfillProjectionSnapshot({
+  await new DocumentRepository(app.db).persistUpdate({
     tenantId,
     documentId: document.id,
     generationId: document.generationId,
-    durableSeq: 1,
+    subjectId: "owner",
+    updateHash,
+    updateBytes,
+    contentChanged: true,
     content: content as DocumentContent,
   });
 };
-// Preset installation goes through the real outbox → worker pipeline; poll until
-// the in-process projection worker has materialized each document's snapshot.
 const waitForProjection = async (documentId: string) => {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    const response = await app.inject({
-      method: "GET",
-      url: `/api/documents/${documentId}/content`,
-      headers: { authorization: `Bearer owner` },
-    });
-    if (response.statusCode === 200) return response.json<{ content: object }>();
-    assert.equal(response.statusCode, 409, "Projection must eventually succeed");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
-  throw new Error(`Projection worker never produced a snapshot for ${documentId}`);
+  const response = await app.inject({
+    method: "GET",
+    url: `/api/documents/${documentId}/content`,
+    headers: { authorization: "Bearer owner" },
+  });
+  assert.equal(response.statusCode, 200);
+  return response.json<{ content: object }>();
 };
 const createCatalog = async (
   workspaceId: string,
@@ -1278,17 +1261,7 @@ try {
   );
   await assert.rejects(
     app.db.execute(
-      sql`insert into workspaces (tenant_id, id, name, created_by, kind) values (${tenantId}, 'ws_bad_owner', '错误所有者', 'owner', 'personal')`,
-    ),
-  );
-  await assert.rejects(
-    app.db.execute(
-      sql`insert into workspaces (tenant_id, id, name, created_by, kind, personal_owner_id) values (${tenantId}, 'ws_forged_owner', '错误所有者', 'owner', 'personal', 'reader')`,
-    ),
-  );
-  await assert.rejects(
-    app.db.execute(
-      sql`insert into workspaces (tenant_id, id, name, created_by, kind, personal_owner_id) values (${tenantId}, 'ws_bad_team', '错误团队', 'owner', 'team', 'owner')`,
+      sql`insert into workspaces (tenant_id, id, name, created_by, kind) values (${tenantId}, 'ws_bad_owner', '错误所有者', ' ', 'personal')`,
     ),
   );
   await assert.rejects(

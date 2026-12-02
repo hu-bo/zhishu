@@ -415,7 +415,7 @@ API 源 Schema 更新后依次执行 `pnpm --dir apps/app-server openapi:export`
 已实际通过（fixture/静态/隔离环境）：
 
 - 包测试：dsh-agent 12、ai-plugins 12、ai-runtime 6、ai-contracts 6、chat-contracts 9、rag 与 app-web test:chat 全绿（`pnpm test:ai`）。
-- 迁移：`ai-migration.test.ts` 在隔离 PGlite 上验证空库全链终态 37 张业务表，以及 0045 数据升级保留历史、中断未完成 Run、重建复合外键、导出 origin 审计、站点目标约束与创建去重。
+- 迁移：历史验收曾覆盖空库建表和旧数据升级。当前测试通过 migration 初始化隔离 PGlite，从 Service 入口验证业务行为；纯迁移 SQL 测试已移除。
 - 服务受理：`assistant.service.test.ts`（PGlite）验证统一受理与插件子集、公开主体仅 scope/rag、create-draft 幂等/在途守卫/已绑定回读/不可编辑空间拒绝、目标绑定推进修订并拒绝旧修订。
 - 服务端 `test:architecture` 6、`test:authorization` 18、`test:documents` 7 全绿；`pnpm check`（format/lint/architecture/typecheck/build/OpenAPI/客户端漂移 0）通过；`pnpm check:ai-packages` 独立消费与退役扫描通过。
 

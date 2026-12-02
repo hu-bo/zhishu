@@ -105,6 +105,13 @@ test("LangChain chunking preserves Chinese, emoji UTF-16 ranges, duplicate headi
       ],
     },
   ];
+  // Legacy counters do not change the generation snapshot identity.
+  const legacy = snapshot(blocks);
+  const current = { ...legacy };
+  delete current.snapshotRevision;
+  assert.equal(sourceSnapshotId(legacy), sourceSnapshotId(current));
+  assert.equal(sourceSnapshotId({ ...legacy, snapshotRevision: 99 }), sourceSnapshotId(current));
+  assert.notEqual(sourceSnapshotId(current), sourceSnapshotId({ ...current, durableSeq: 2 }));
   const original = snapshot(blocks),
     prepared = await prepareDocument(original, index),
     items = prepared.chunks;

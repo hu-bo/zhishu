@@ -115,7 +115,7 @@ export class AssetRepository {
         sql`select pg_advisory_xact_lock(hashtextextended(${`tenant-assets:${input.principal.tenantId}`}, 718268))`,
       );
       const [tenantAssetUsage] = await tx
-        .select({ bytes: sql<string>`coalesce(sum(${assets.declaredSize}), 0)::text` })
+        .select({ bytes: sql<string>`coalesce(sum(${assets.actualSize}), 0)::text` })
         .from(assets)
         .where(
           and(
@@ -140,7 +140,7 @@ export class AssetRepository {
           objectKey: input.objectKey,
           fileName: input.file.fileName,
           mediaType: input.file.mediaType,
-          declaredSize: input.file.size,
+          actualSize: input.file.size,
           createdBy: input.principal.identityId,
           uploadExpiresAt: input.expiresAt,
         })
@@ -197,15 +197,13 @@ export class AssetRepository {
       if (!asset) return null;
       if (!(await this.documentActionAllowed(tx, asset, input.principal, "write"))) return null;
       if (asset.status === "ready") return asset;
-      if (asset.status !== "uploading") return null;
+      if (asset.status !== "uploading" || input.actualSize !== asset.actualSize) return null;
       const now = new Date();
       const [ready] = await tx
         .update(assets)
         .set({
           status: "ready",
-          actualSize: input.actualSize,
           sha256: input.sha256,
-          uploadedAt: now,
           completedAt: now,
         })
         .where(and(eq(assets.id, asset.id), eq(assets.status, "uploading")))

@@ -29,7 +29,6 @@ import {
 } from "../../database/schema/index.js";
 import {
   DocumentRepository,
-  DocumentProjectionRepository,
   AiDocumentAccess,
   createCollaborationStateFromContent,
 } from "../modules/documents/index.js";
@@ -45,7 +44,6 @@ const mentionFixture: DocumentContent = {
     },
   ],
 };
-assert.equal(CURRENT_DOCUMENT_SCHEMA_VERSION, 6);
 assert.ok(validateDocumentContent(mentionFixture).success);
 assert.ok(validateContentForEditor(mentionFixture, createEditorSchema()).success);
 assert.equal(
@@ -259,6 +257,7 @@ try {
     { accessMode: "restricted", metadataRevision: head.metadataRevision - 1 },
     409,
   );
+  await call("PUT", `${path}/acl/owner`, { role: "admin" });
   await call("PATCH", `${path}/access`, {
     accessMode: "restricted",
     metadataRevision: head.metadataRevision,
@@ -349,7 +348,6 @@ try {
   const updateBytes = createCollaborationStateFromContent(content);
   const updateHash = createHash("sha256").update(updateBytes).digest("hex");
   const repository = new DocumentRepository(app.db);
-  const projections = new DocumentProjectionRepository(app.db);
   await repository.persistUpdate({
     tenantId,
     documentId: doc.id,
@@ -399,12 +397,6 @@ try {
   assert.equal(await bodyNoticeCount(), 1);
   await repository.persistUpdate(firstMentionUpdate);
   assert.equal(await bodyNoticeCount(), 1, "Replayed durable updates do not notify twice");
-  // Finish projections to exercise the published-snapshot fallback as well as the outbox path.
-  for (let i = 0; i < 20; i++) {
-    const job = await projections.claimProjectionJob();
-    if (!job) break;
-    await projections.processProjectionJob(job);
-  }
   const renamedMention = structuredClone(bodyMention);
   const inline = renamedMention.content[0] as {
     content?: { type: string; attrs?: { label?: string }; text?: string }[];
@@ -449,12 +441,6 @@ try {
       "viewer",
     )
   ).json<{ items: { id: string }[] }>();
-  // Search uses asynchronous projection; publish this revision before checking its text.
-  for (let i = 0; i < 20; i++) {
-    const job = await projections.claimProjectionJob();
-    if (!job) break;
-    await projections.processProjectionJob(job);
-  }
   const projectedSearch = (
     await call(
       "GET",

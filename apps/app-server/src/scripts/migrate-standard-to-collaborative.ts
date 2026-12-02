@@ -8,11 +8,8 @@ import {
   collaborationUpdates,
   documentAuditEvents,
   documentGenerations,
-  documentProjectionSnapshots,
 } from "../../database/schema/index.js";
 import {
-  hashDocumentContent,
-  summarizeDocumentContent,
   collectAssetReferences,
   createCollaborationStateFromContent,
 } from "../modules/documents/index.js";
@@ -130,34 +127,11 @@ try {
         });
         // Snapshot the converted content synchronously so the document is
         // readable immediately, mirroring backfillProjectionSnapshot.
-        const summary = summarizeDocumentContent(row.content);
-        await tx
-          .insert(documentProjectionSnapshots)
-          .values({
-            tenantId: row.tenantId,
-            documentId: row.documentId,
-            generationId: nextGenerationId,
-            durableSeq: 1,
-            snapshotRevision: 1,
-            content: row.content,
-            contentHash: hashDocumentContent(row.content),
-            ...summary,
-          })
-          .onConflictDoUpdate({
-            target: [
-              documentProjectionSnapshots.tenantId,
-              documentProjectionSnapshots.documentId,
-              documentProjectionSnapshots.generationId,
-            ],
-            set: {
-              durableSeq: 1,
-              snapshotRevision: sql`${documentProjectionSnapshots.snapshotRevision} + 1`,
-              content: row.content,
-              contentHash: hashDocumentContent(row.content),
-              ...summary,
-            },
-            setWhere: sql`${documentProjectionSnapshots.durableSeq} < 1`,
-          });
+        // This script targets the pre-collaboration schema, before simplification.
+        await tx.execute(sql`insert into document_projection_snapshots
+          (tenant_id, document_id, generation_id, durable_seq, snapshot_revision, content)
+          values (${row.tenantId}, ${row.documentId}, ${nextGenerationId}, 1, 1, ${JSON.stringify(row.content)}::jsonb)
+          on conflict (tenant_id, document_id, generation_id) do nothing`);
         const references = collectAssetReferences(row.content);
         for (const reference of references) {
           await tx

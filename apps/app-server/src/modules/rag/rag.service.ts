@@ -18,6 +18,67 @@ import type { createRagClients } from "./rag.config.js";
 import { RagRepository, type IndexJob, type PublishedIndex } from "./rag.repository.js";
 
 type Clients = NonNullable<ReturnType<typeof createRagClients>>;
+type IndexStage = "claim" | "delete" | "read_acl" | "index" | "publish" | "release" | "cleanup";
+type IndexFailureDetails = {
+  stage: IndexStage;
+  collection: string;
+  errors: Record<string, string | number>[];
+} & Partial<
+  Pick<IndexJob, "tenantId" | "documentId" | "workspaceId" | "generationId" | "durableSeq">
+>;
+
+function indexErrorDetails(error: unknown): Record<string, string | number>[] {
+  const errors: Record<string, string | number>[] = [];
+  const seen = new Set<object>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current) && errors.length < 5) {
+    seen.add(current);
+    const fields: Record<string, string | number> = {};
+    for (const key of [
+      "name",
+      "code",
+      "syscall",
+      "schema",
+      "table",
+      "column",
+      "constraint",
+      "routine",
+    ]) {
+      if (key in current) {
+        const value = Reflect.get(current, key);
+        if (typeof value === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(value)) fields[key] = value;
+      }
+    }
+    const status = "status" in current ? current.status : undefined;
+    if (typeof status === "number" && Number.isInteger(status)) fields.status = status;
+    const message = "message" in current ? current.message : undefined;
+    const severity = "severity" in current ? current.severity : undefined;
+    // ORM messages contain SQL/parameters; provider messages may echo credentials or content.
+    // Only PostgreSQL schema errors, internal codes and known connection errors expose text.
+    if (
+      typeof message === "string" &&
+      (severity === "ERROR" || severity === "FATAL") &&
+      typeof fields.code === "string" &&
+      /^(42|0A)[A-Z0-9]{3}$/.test(fields.code)
+    ) {
+      fields.message = message.replace(/'(?:''|[^'])*'/g, "'[REDACTED]'").slice(0, 512);
+    } else if (
+      typeof message === "string" &&
+      (/^[A-Z][A-Z0-9_]{1,127}$/.test(message) ||
+        /^(Connection terminated(?: unexpectedly| due to connection timeout)?|timeout exceeded when trying to connect|Query read timeout|fetch failed)$/i.test(
+          message,
+        ))
+    ) {
+      fields.message = message;
+    } else {
+      fields.message = "Error text omitted; see error code, status and nested causes";
+    }
+    errors.push(fields);
+    current = "cause" in current ? current.cause : undefined;
+  }
+  if (!errors.length) errors.push({ name: typeof error, message: "Non-object error omitted" });
+  return errors;
+}
 /**
  * 检索请求预算。readAclKeys 按请求字节分批，外层每轮把所有批次各查一次，轮数 =
  * maxCandidates / candidateLimit，因此三者必须一起满足 轮数 × 批次数 ≤ maxQueryCalls。
@@ -88,7 +149,7 @@ export class RagService {
     private readonly db: Database,
     private readonly clients: Clients,
     private readonly config: AppConfig,
-    private readonly logFailure: (code: string) => void,
+    private readonly logFailure: (code: string, details: IndexFailureDetails) => void,
   ) {}
   start() {
     if (!this.stopped) return;
@@ -105,7 +166,7 @@ export class RagService {
     if (this.stopped) return;
     this.running = this.processNext()
       .then(() => undefined)
-      .catch(() => this.logFailure("INDEX_WORKER_FAILED"));
+      .catch(() => undefined);
     await this.running;
     this.running = undefined;
     if (!this.stopped) {
@@ -114,71 +175,103 @@ export class RagService {
     }
   }
   async processNext() {
-    const job = await this.repository.claim(
-      this.clients.fingerprint,
-      this.config.AI_TIMEOUT_MS + 30000,
-      this.config.RAG_INDEX_QUIET_MS,
-      this.config.RAG_INDEX_MAX_WAIT_MS,
-    );
-    if (!job) return false;
-    const signal = AbortSignal.any([
-      this.shutdown.signal,
-      AbortSignal.timeout(this.config.AI_TIMEOUT_MS),
-    ]);
+    let job: IndexJob | undefined;
+    let stage: IndexStage = "claim";
     try {
-      if (!job.workspaceId) {
-        await this.clients.client.delete(this.clients.index.collectionName, {
-          wait: true,
-          filter: {
-            must: [
-              { key: "metadata.tenantId", match: { value: job.tenantId } },
-              { key: "metadata.documentId", match: { value: job.documentId } },
-            ],
-          },
-        });
-        await this.repository.release(job, "DOCUMENT_REMOVED", true);
-      } else {
-        const durableSeq = Number(job.durableSeq);
-        if (!Number.isSafeInteger(durableSeq)) throw new Error("UNSAFE_DURABLE_SEQ");
-        const summary = await writeDocumentIndex({
-          ...this.clients,
-          options: this.clients.index,
-          tenantId: job.tenantId,
-          workspaceId: job.workspaceId,
-          documentTitle: job.documentTitle ?? job.documentId,
-          indexVersion: job.leaseToken,
-          metadataRevision: String(job.metadataRevision),
-          // 授权键由授权模块统一判定；发布条件会复核归属，移动或改模式晚到的构建发不出去。
-          readAclKeys: await loadDocumentAclKeys(this.db, job.tenantId, job.documentId),
-          signal,
-          batchSize: this.config.AI_EMBEDDING_BATCH_SIZE,
-          snapshot: {
-            documentId: job.documentId,
-            generationId: job.generationId!,
-            durableSeq,
-            schemaVersion: job.schemaVersion,
-            snapshotRevision: job.snapshotRevision,
-            extensions: job.extensions,
-            content: job.content,
-          },
-        });
-        if (!(await this.repository.publish(job, this.clients.fingerprint, summary)))
-          await this.repository.release(job, null);
-        await this.cleanup(job);
+      job = await this.repository.claim(
+        this.clients.fingerprint,
+        this.config.AI_TIMEOUT_MS + 30000,
+        this.config.RAG_INDEX_QUIET_MS,
+        this.config.RAG_INDEX_MAX_WAIT_MS,
+      );
+      if (!job) return false;
+      const signal = AbortSignal.any([
+        this.shutdown.signal,
+        AbortSignal.timeout(this.config.AI_TIMEOUT_MS),
+      ]);
+      try {
+        if (!job.workspaceId) {
+          stage = "delete";
+          await this.clients.client.delete(this.clients.index.collectionName, {
+            wait: true,
+            filter: {
+              must: [
+                { key: "metadata.tenantId", match: { value: job.tenantId } },
+                { key: "metadata.documentId", match: { value: job.documentId } },
+              ],
+            },
+          });
+          stage = "release";
+          await this.repository.release(job, "DOCUMENT_REMOVED", true);
+        } else {
+          stage = "index";
+          const durableSeq = Number(job.durableSeq);
+          if (!Number.isSafeInteger(durableSeq)) throw new Error("UNSAFE_DURABLE_SEQ");
+          stage = "read_acl";
+          const readAclKeys = await loadDocumentAclKeys(this.db, job.tenantId, job.documentId);
+          stage = "index";
+          const summary = await writeDocumentIndex({
+            ...this.clients,
+            options: this.clients.index,
+            tenantId: job.tenantId,
+            workspaceId: job.workspaceId,
+            documentTitle: job.documentTitle ?? job.documentId,
+            indexVersion: job.leaseToken,
+            metadataRevision: String(job.metadataRevision),
+            // 授权键由授权模块统一判定；发布条件会复核归属，移动或改模式晚到的构建发不出去。
+            readAclKeys,
+            signal,
+            batchSize: this.config.AI_EMBEDDING_BATCH_SIZE,
+            snapshot: {
+              documentId: job.documentId,
+              generationId: job.generationId!,
+              durableSeq,
+              schemaVersion: job.schemaVersion,
+
+              extensions: job.extensions,
+              content: job.content,
+            },
+          });
+          stage = "publish";
+          if (!(await this.repository.publish(job, this.clients.fingerprint, summary))) {
+            stage = "release";
+            await this.repository.release(job, null);
+          }
+          stage = "cleanup";
+          await this.cleanup(job);
+        }
+      } catch (error) {
+        const status =
+          error && typeof error === "object" && "status" in error ? error.status : undefined;
+        let code = "INDEX_PROVIDER_FAILED";
+        if (status === 401 || status === 403) code = "EMBEDDING_AUTH_FAILED";
+        else if (status === 404) code = "RAG_ENDPOINT_NOT_FOUND";
+        else if (signal.aborted) code = "INDEX_TIMEOUT";
+        else if (error instanceof Error && /^[A-Z_]+$/.test(error.message)) code = error.message;
+        this.reportFailure(code, error, stage, job);
+        stage = "release";
+        await this.repository.release(job, code);
+        await this.cleanup(job).catch((cleanupError: unknown) =>
+          this.reportFailure("INDEX_CLEANUP_FAILED", cleanupError, "cleanup", job),
+        );
       }
+      return true;
     } catch (error) {
-      const status =
-        error && typeof error === "object" && "status" in error ? error.status : undefined;
-      let code = "INDEX_PROVIDER_FAILED";
-      if (status === 401 || status === 403) code = "EMBEDDING_AUTH_FAILED";
-      else if (status === 404) code = "RAG_ENDPOINT_NOT_FOUND";
-      else if (signal.aborted) code = "INDEX_TIMEOUT";
-      else if (error instanceof Error && /^[A-Z_]+$/.test(error.message)) code = error.message;
-      await this.repository.release(job, code);
-      this.logFailure(code);
-      await this.cleanup(job).catch(() => undefined);
+      this.reportFailure("INDEX_WORKER_FAILED", error, stage, job);
+      throw error;
     }
-    return true;
+  }
+  private reportFailure(code: string, error: unknown, stage: IndexStage, job?: IndexJob) {
+    this.logFailure(code, {
+      stage,
+      collection: this.clients.index.collectionName,
+      tenantId: job?.tenantId,
+      documentId: job?.documentId,
+      workspaceId: job?.workspaceId,
+      generationId: job?.generationId,
+      durableSeq: job?.durableSeq,
+      errors: indexErrorDetails(error),
+    });
   }
   private async cleanup(job: IndexJob) {
     // Only delete versions already observed in Qdrant and subsequently proven unprotected in SQL.
@@ -250,7 +343,9 @@ export class RagService {
           catalogId: documents.catalogId,
           accessMode: documents.accessMode,
           workspaceKind: workspaces.kind,
-          personalOwnerId: workspaces.personalOwnerId,
+          personalOwnerId: sql<
+            string | null
+          >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
         }),
       })
       .from(documents)

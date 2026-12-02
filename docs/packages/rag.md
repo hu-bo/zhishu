@@ -163,7 +163,7 @@ SourceReference 的 sourceId 对应 documentId，snapshotId 可以由文档 gene
 
 ## 4. 索引更新，不单独建任务表
 
-当前 document_outbox 属于 DocumentProjectionWorker，完成后清空载荷；RAG 不竞争原消费者。projection 成功时在同一事务推进 document_indexes；文档正文/元数据、访问模式、资源键、删除状态的变更同样推进目标。普通 workspace_members/document_acl 成员变更不进入索引队列。
+当前 JSON 在 document_generations 的正文事务中同步提交，已删除投影 outbox 与 Worker。RAG 独立发现正文序号、元信息和索引指纹变化并构建，不进入正文事务。2026-12-02 升级快照 ID 算法及配置指纹，忽略旧 snapshotRevision 输入；迁移撤销旧索引发布身份与租约，所有旧证据须重新检索，索引重建后恢复覆盖。
 
 Worker 用 SELECT FOR UPDATE SKIP LOCKED 和租约领取同一索引行。正文/配置/授权键目标变化都使旧构建无法发布，一律走新构建。策略视图与正文版本由同一可信视图固定，发布时再次核对。
 

@@ -23,7 +23,6 @@
     "smoke:repair-block-ids": "tsx src/scripts/repair-duplicate-block-ids-smoke.ts",
     "assets:cleanup": "tsx src/scripts/cleanup-asset-orphans.ts",
     "smoke:asset-references": "tsx src/scripts/asset-reference-smoke.ts",
-    "smoke:projection": "tsx src/scripts/projection-outbox-smoke.ts",
     "smoke:backup-restore": "tsx src/scripts/backup-restore-smoke.ts",
     "smoke:knowledge": "tsx src/scripts/knowledge-smoke.ts",
     "smoke:community": "tsx src/scripts/community-smoke.ts",
@@ -32,7 +31,7 @@
     "test:workspace-policy": "tsx --test src/modules/workspaces/workspace.test.ts",
     "test:architecture": "tsx --test src/modules/module-boundaries.test.ts src/plugins/openapi.test.ts",
     "test:documents": "tsx --test src/modules/documents/document-persistence.test.ts",
-    "test:ai": "tsx --test src/modules/ai/ai-migration.test.ts src/modules/ai/assistant.service.test.ts",
+    "test:ai": "tsx --test src/modules/ai/assistant.service.test.ts src/modules/rag/rag.service.test.ts",
     "maintenance:compact-updates": "tsx src/scripts/compact-document-updates.ts",
     "projection:backfill": "tsx src/scripts/projection-backfill.ts",
     "maintenance:repair-block-ids": "tsx src/scripts/repair-duplicate-block-ids.ts"

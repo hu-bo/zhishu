@@ -59,7 +59,9 @@ export class WorkspaceService {
         id: workspaces.id,
         name: workspaces.name,
         kind: workspaces.kind,
-        personalOwnerId: workspaces.personalOwnerId,
+        personalOwnerId: sql<
+          string | null
+        >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
         ownerIdentityId: workspaces.ownerIdentityId,
         authorizationRevision: workspaces.authorizationRevision,
         offlineCacheAllowed: workspaces.offlineCacheAllowed,
@@ -114,7 +116,7 @@ export class WorkspaceService {
           and(
             eq(workspaces.tenantId, principal.tenantId),
             input.kind === "personal"
-              ? eq(workspaces.personalOwnerId, principal.identityId)
+              ? and(eq(workspaces.kind, "personal"), eq(workspaces.createdBy, principal.identityId))
               : ne(workspaces.kind, "personal"),
           ),
         );
@@ -128,7 +130,6 @@ export class WorkspaceService {
           tenantId: principal.tenantId,
           name: input.name,
           kind: input.kind,
-          personalOwnerId: input.kind === "personal" ? principal.identityId : null,
           ownerIdentityId: principal.identityId,
           icon: input.icon ?? null,
           description: input.description,
@@ -138,7 +139,9 @@ export class WorkspaceService {
           id: workspaces.id,
           name: workspaces.name,
           kind: workspaces.kind,
-          personalOwnerId: workspaces.personalOwnerId,
+          personalOwnerId: sql<
+            string | null
+          >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
           ownerIdentityId: workspaces.ownerIdentityId,
           authorizationRevision: workspaces.authorizationRevision,
           offlineCacheAllowed: workspaces.offlineCacheAllowed,

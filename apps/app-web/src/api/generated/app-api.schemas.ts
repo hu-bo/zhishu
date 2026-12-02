@@ -1196,7 +1196,7 @@ export type DocumentSnapshot = {
   required: boolean;
 }[];
   /** @minimum 1 */
-  snapshotRevision: number;
+  snapshotRevision?: number;
   content: DocumentContent;
 } | {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
@@ -1212,7 +1212,7 @@ export type DocumentSnapshot = {
   required: boolean;
 }[];
   /** @minimum 1 */
-  snapshotRevision: number;
+  snapshotRevision?: number;
   content: DocumentContent;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
@@ -1453,18 +1453,8 @@ export const GetReadiness200Status = {
   ok: 'ok',
 } as const;
 
-export type GetReadiness200DocumentProjection = {
-  /** @minimum 0 */
-  pending: number;
-  /** @minimum 0 */
-  processing: number;
-  /** @minimum 0 */
-  dead: number;
-};
-
 export type GetReadiness200 = {
   status: GetReadiness200Status;
-  documentProjection: GetReadiness200DocumentProjection;
 };
 
 export type SearchIdentityDirectoryParams = {
@@ -3255,11 +3245,6 @@ export type GetDocumentContent200 = {
   generationId: string | null;
   /** @minimum 0 */
   durableSeq: number | null;
-  /**
-     * @minimum 0
-     * @exclusiveMinimum
-     */
-  snapshotRevision: number;
   content?: DocumentContent;
 };
 
@@ -4029,11 +4014,6 @@ export type GetPublicShareContent200 = {
   generationId: string | null;
   /** @minimum 0 */
   durableSeq: number | null;
-  /**
-     * @minimum 0
-     * @exclusiveMinimum
-     */
-  snapshotRevision: number;
   content?: unknown;
 };
 

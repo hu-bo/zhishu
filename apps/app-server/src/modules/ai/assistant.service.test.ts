@@ -63,7 +63,6 @@ async function setup(overrides: { owner?: CollaborationOwner } = {}) {
     name: "个人空间",
     kind: "personal",
     createdBy: "id1",
-    personalOwnerId: "id1",
   });
   await db.insert(catalogs).values({
     tenantId: "t1",
@@ -443,7 +442,7 @@ test("proposal review is incremental: per-block decisions keep the proposal open
         documentId: "doc_review",
         schemaVersion: 1,
         extensions: [],
-        snapshotRevision: 1,
+
         content: {
           type: "doc",
           content: [

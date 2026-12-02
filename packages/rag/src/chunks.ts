@@ -57,7 +57,7 @@ export function validateIndexOptions(options: IndexOptions): void {
 export function configurationFingerprint(options: IndexOptions): string {
   validateIndexOptions(options);
   return digest([
-    "rag-parser-v2",
+    "rag-parser-v3-generation-snapshot",
     options.collectionName,
     options.embeddingFingerprint,
     options.dimensions,
@@ -73,6 +73,12 @@ export function configurationFingerprint(options: IndexOptions): string {
 export function sourceSnapshotId(source: RagDocumentSource): string {
   if ("durableSeq" in source && !Number.isSafeInteger(source.durableSeq))
     throw new Error("UNSAFE_DURABLE_SEQ");
+  // Ignore the retired counter on legacy inputs, and invalidate old evidence IDs.
+  if ("documentId" in source) {
+    const snapshot = { ...source };
+    delete snapshot.snapshotRevision;
+    return `snapshot_${digest(["generation-snapshot-v2", snapshot])}`;
+  }
   return `snapshot_${digest(source)}`;
 }
 

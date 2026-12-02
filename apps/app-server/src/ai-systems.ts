@@ -67,7 +67,7 @@ export function assembleAiSystems(
           app.db,
           ragClients,
           config,
-          (code) => app.log.error({ code }, "Document vector indexing failed"),
+          (code, details) => app.log.error({ code, ...details }, "Document vector indexing failed"),
         )
       : null);
   const imageStorage =

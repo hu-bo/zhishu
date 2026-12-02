@@ -1,5 +1,7 @@
 # document-contracts 设计规划
 
+> 2026-12-02：新快照以 generationId/durableSeq 定位，不再输出或存储 snapshotRevision；当前 0.1 兼容窗口仍接受该旧可选输入。服务端 JSON 随正文事务同步更新，投影 outbox 已删除。下文旧快照计数器描述为历史设计。
+
 状态：M2 实现中。对应 `packages/document-contracts`；[返回文档地图](../README.md)。内容 Schema、语义校验、快照兼容、协同快照字段、原子操作批次、迁移执行器、资产引用/选区锚点合约、临时协同 Presence 合约和 Block ID helper 已实现；迁移代次事务、资产流程、AI/事件合约仍按阶段推进；服务端已实现最新 JSON 投影/outbox 和存量代次回填，但 snapshot-ready 消费合约和索引事件仍未接入；包尚未发布。
 
 ## 1. 产品职责

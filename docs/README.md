@@ -38,6 +38,7 @@
 
 ## 历史设计与验收记录
 
+- **已按最终选择实施，待业务库部署验收**：[数据库与持久化精简方案](apps/database-simplification-proposal.md)，包含开源案例、逐表处置、已落地的 33 表/345 字段模型和迁移说明。
 - 权限模型的审查、迁移背景和阶段验证。见 [统一 ACL 设计记录](permission-audit-and-design.md)。
 - 旧问答、写作双流程及当时的验收。见 [AI Chat 实施记录](packages/ai-chat-implementation.md) 和 [知识问答验收](ai-knowledge-verification.md)。
 - 统一助手迁移交接与原拟编辑器桥接包。见 [实施 Prompt](apps/ai-assistant-implementation-prompt.md) 和 [editor-ai-bridge 提案](packages/editor-ai-bridge.md)。

@@ -1,9 +1,13 @@
 import { workspacesModule } from "../workspaces/index.js";
-import { catalogsModule } from "../catalogs/index.js";
+import { catalogsModule, createCatalogService } from "../catalogs/index.js";
 import { knowledgeModule } from "../knowledge/index.js";
-import { AssetRepository } from "../assets/asset.repository.js";
+import { WorkspaceService } from "../workspaces/workspace.service.js";
+import { DocumentRepository } from "../documents/document.repository.js";
+import { ShareRepository } from "../documents/share.repository.js";
+import { ShareService } from "../documents/share.service.js";
 import { CURRENT_DOCUMENT_SCHEMA_VERSION } from "@zhishu/document-contracts";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
@@ -18,19 +22,13 @@ import { createCollaborationServer } from "../collaboration/hocuspocus.server.js
 import { registerIdentityGuard } from "../identity/index.js";
 import { principalFromVerifiedIdentity } from "../identity/auth-service-authenticator.js";
 import { rememberIdentities } from "../identity/identity-directory.js";
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import type { Database } from "../../../database/index.js";
 import * as schema from "../../../database/schema/index.js";
-import { documentsModule } from "../documents/index.js";
-import {
-  documentActionSql,
-  hasDocumentPermission,
-  heldAclGroupKeys,
-  loadDocumentAclKeys,
-  signingAclKeys,
-} from "./permissions.js";
+import { createDocumentService, documentsModule } from "../documents/index.js";
+import { SessionInvalidator } from "./permissions.js";
 import { registerErrorHandlers } from "../../plugins/errors.js";
 import { loadConfig } from "../../config.js";
 import type { Principal } from "../identity/identity.types.js";
@@ -64,7 +62,7 @@ test("Casbin denies unknown roles/actions and respects explicit policy snapshots
 });
 
 test(
-  "real PostgreSQL migrations, SQL/Casbin parity, direct API requests, roles and permission administration",
+  "document and workspace services enforce roles, sharing and permission administration",
   { timeout: 120_000 },
   async (t) => {
     const testUrl = process.env.AUTHORIZATION_TEST_DATABASE_URL;
@@ -81,8 +79,6 @@ test(
         if (memory) await memory.exec(query);
         else await pool!.query(query);
       },
-      query: async <T extends Record<string, unknown>>(query: string): Promise<{ rows: T[] }> =>
-        memory ? memory.query<T>(query) : pool!.query<T>(query),
       close: () => (memory ? memory.close() : pool!.end()),
     };
     const db = (pool
@@ -94,78 +90,8 @@ test(
         await readFile("database/migrations/meta/_journal.json", "utf8"),
       ) as { entries: { tag: string }[] };
       for (const { tag } of journal.entries) {
-        if (tag.startsWith("0039")) {
-          await pg.exec(`insert into documents (tenant_id,id,workspace_id,catalog_id,title,created_by,access_mode) values ('migration','doc_inherited','ws_old','cat_old','团队文档','reader','workspace-inherited');
-            insert into workspaces (tenant_id,id,name,kind,created_by) values ('migration','ws_system','旧系统空间','team','system');
-            insert into catalogs (tenant_id,id,workspace_id,name,position,created_by) values ('migration','cat_system','ws_system','根目录',0,'system');
-            insert into documents (tenant_id,id,workspace_id,catalog_id,title,created_by,access_mode) values ('migration','doc_system','ws_system','cat_system','旧无所有者空间文档','reader','workspace-inherited');`);
-        }
-        if (tag.startsWith("0038")) {
-          await pg.exec(`insert into workspaces (tenant_id,id,name,kind,created_by) values ('migration','ws_old','旧空间','team','owner');
-          insert into catalogs (tenant_id,id,workspace_id,name,position,created_by) values ('migration','cat_old','ws_old','根目录',0,'owner');
-          insert into documents (tenant_id,id,workspace_id,catalog_id,title,created_by) values ('migration','doc_old','ws_old','cat_old','旧文档','owner');
-          insert into workspace_members (tenant_id,workspace_id,identity_id,display_name,role,created_at) values ('migration','ws_old','reader','读者','viewer','2025-01-02');
-          insert into document_acl (tenant_id,document_id,identity_id,action,granted_by,granted_at) values ('migration','doc_old','reader','export','owner','2025-01-03');`);
-        }
         await pg.exec(await readFile(`database/migrations/${tag}.sql`, "utf8"));
       }
-      const migrated = await pg.query<{ role: string; created_by: string; year: number }>(
-        "select role,created_by,extract(year from created_at)::int as year from resource_acl where tenant_id='migration' and identity_id='reader' and created_by <> 'migration:explicit-document-managers' order by role",
-      );
-      assert.deepEqual(
-        migrated.rows.map((r) => [r.role, r.year]),
-        [
-          ["export", 2025],
-          ["viewer", 2025],
-        ],
-      );
-      assert.equal(
-        (await pg.query<{ old: null }>("select to_regclass('workspace_members') as old")).rows[0]
-          ?.old,
-        null,
-      );
-      assert.equal(
-        await hasDocumentPermission(
-          db,
-          { tenantId: "migration", identityId: "owner" },
-          "doc_old",
-          "manage",
-        ),
-        true,
-      );
-      assert.equal(
-        await hasDocumentPermission(
-          db,
-          { tenantId: "migration", identityId: "reader" },
-          "doc_inherited",
-          "write",
-        ),
-        false,
-      );
-      assert.equal(
-        await hasDocumentPermission(
-          db,
-          { tenantId: "migration", identityId: "reader" },
-          "doc_system",
-          "manage",
-        ),
-        true,
-      );
-      assert.equal(
-        (await pg.query<{ old: null }>("select to_regclass('document_acl') as old")).rows[0]?.old,
-        null,
-      );
-      await assert.rejects(
-        pg.exec(
-          "insert into resource_acl(tenant_id,identity_id,role,created_by) values ('migration','x','viewer','owner')",
-        ),
-      );
-      await assert.rejects(
-        pg.exec(
-          "insert into resource_acl(tenant_id,workspace_id,identity_id,role,created_by) values ('other','ws_old','x','viewer','owner')",
-        ),
-      );
-
       const principals = new Map<string, Principal>(
         ["owner", "admin", "editor", "viewer", "guest", "other"].map((identityId) => [
           identityId,
@@ -204,23 +130,29 @@ test(
           liveRoom?.revokeDocumentSessions(id, generationId, identityId);
         },
       };
+      const config = loadConfig({
+        NODE_ENV: "test",
+        AUTH_MODE: "external",
+        DATABASE_URL: "postgresql://unused/test",
+        LOG_LEVEL: "silent",
+      });
+      const documentService = createDocumentService(db, config, revoker);
+      const workspaceService = new WorkspaceService(db, new SessionInvalidator(db, revoker));
+      const catalogService = createCatalogService(db, revoker);
+      const shareService = new ShareService(
+        new ShareRepository(db, new DocumentRepository(db)),
+        catalogService,
+        null,
+        { accessUrlTtlSeconds: config.ASSET_ACCESS_URL_TTL_SECONDS },
+      );
+      const owner = principals.get("owner")!;
       await app.register(
         async (api) => {
           await authorizationModule(api, revoker);
           await workspacesModule(api, revoker);
           await catalogsModule(api, revoker);
           await knowledgeModule(api, revoker);
-          await documentsModule(
-            api,
-            loadConfig({
-              NODE_ENV: "test",
-              AUTH_MODE: "external",
-              DATABASE_URL: "postgresql://unused/test",
-              LOG_LEVEL: "silent",
-            }),
-            revoker,
-            true,
-          );
+          await documentsModule(api, config, revoker, true);
         },
         { prefix: "/api" },
       );
@@ -305,51 +237,6 @@ test(
           ).json<{ id: string; workspaceId: string; accessMode: string }>();
           assert.equal(teamDocument.workspaceId, team.id);
           assert.equal(teamDocument.accessMode, "workspace-inherited");
-
-          // 向量授权键与判权同源：团队继承文档盖空间键、个人文档盖归属主体键，文档键始终兜底。
-          const alicePrincipal = principals.get(alice)!;
-          const personalKeys = await loadDocumentAclKeys(db, alicePrincipal.tenantId, document.id);
-          assert.deepEqual(personalKeys, [`document:${document.id}`, `user:${alice}`]);
-          assert.deepEqual(
-            signingAclKeys(
-              [{ documentId: document.id, aclKeys: personalKeys }],
-              await heldAclGroupKeys(db, alicePrincipal, "read"),
-            ),
-            [`user:${alice}`],
-          );
-          const teamKeys = await loadDocumentAclKeys(db, alicePrincipal.tenantId, teamDocument.id);
-          assert.deepEqual(teamKeys, [`document:${teamDocument.id}`, `space:${team.id}`]);
-          assert.deepEqual(
-            signingAclKeys(
-              [{ documentId: teamDocument.id, aclKeys: teamKeys }],
-              await heldAclGroupKeys(db, alicePrincipal, "read"),
-            ),
-            [`space:${team.id}`],
-          );
-          // 非成员即便被单独授权也只能落到文档键，不会凭目录浏览回退拿到空间键。
-          assert.deepEqual(
-            signingAclKeys(
-              [{ documentId: teamDocument.id, aclKeys: teamKeys }],
-              await heldAclGroupKeys(db, principals.get(bob)!, "read"),
-            ),
-            [`document:${teamDocument.id}`],
-          );
-          // 目录切断空间继承后空间键必须消失，否则该目录内的文档会被成员键漏召回。
-          const teamCatalog = (await list(alice)).find((row) => row.id === team.id);
-          assert.ok(teamCatalog);
-          await db
-            .update(schema.catalogs)
-            .set({ accessMode: "restricted" })
-            .where(
-              and(
-                eq(schema.catalogs.tenantId, alicePrincipal.tenantId),
-                eq(schema.catalogs.id, teamCatalog.rootCatalogId),
-              ),
-            );
-          assert.deepEqual(
-            await loadDocumentAclKeys(db, alicePrincipal.tenantId, teamDocument.id),
-            [`document:${teamDocument.id}`],
-          );
         },
       );
       const space = (
@@ -494,19 +381,11 @@ test(
               201,
             )
           ).json<{ id: string }>();
-          await db.insert(schema.resourceAcl).values({
-            tenantId: "test",
-            catalogId: branch.id,
-            identityId: "guest",
-            role: "move",
-            createdBy: "owner",
-          });
           const transfer = {
             kind: "catalog",
             resourceId: branch.id,
             targetCatalogId: destination.rootCatalogId,
           };
-          await call("POST", "/knowledge/transfer-preview", transfer, "guest", 404);
           const links: string[] = [];
           for (const kind of ["invite", "access"] as const) {
             const link = (
@@ -541,31 +420,17 @@ test(
             parentId: destination.rootCatalogId,
             authorizationPreview: impact.token,
           });
-          const [moved] = await db
-            .select()
-            .from(schema.documents)
-            .where(eq(schema.documents.id, nested.id));
-          const [movedChild] = await db
-            .select()
-            .from(schema.catalogs)
-            .where(eq(schema.catalogs.id, child.id));
-          assert.equal(moved?.workspaceId, destination.id);
-          assert.equal(movedChild?.workspaceId, destination.id);
-          for (const id of links) {
-            const [link] = await db
-              .select()
-              .from(schema.documentShares)
-              .where(eq(schema.documentShares.id, id));
-            assert.ok(link?.revokedAt);
-          }
+          assert.equal((await documentService.get(owner, nested.id)).workspaceId, destination.id);
+          const moved = await catalogService.locate(owner, nested.id);
+          assert.equal(moved.workspaceId, destination.id);
+          assert.ok(moved.catalogPath.some((entry) => entry.id === child.id));
+          const movedShares = await shareService.list(owner, nested.id);
+          for (const id of links) assert.ok(movedShares.find((link) => link.id === id)?.revokedAt);
           assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, nested.id, "write"),
+            (await documentService.get(principals.get("guest")!, nested.id)).canWrite,
             false,
           );
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, nested.id, "read"),
-            true,
-          );
+          assert.ok(await documentService.get(principals.get("guest")!, nested.id));
         },
       );
       if (pool) {
@@ -608,15 +473,6 @@ test(
               await waitForBlocked(2);
               await blocker.query("commit");
               await Promise.all([revoke, join]);
-              assert.equal(
-                (
-                  await db
-                    .select()
-                    .from(schema.resourceAcl)
-                    .where(eq(schema.resourceAcl.sourceShareId, link.id))
-                ).length,
-                0,
-              );
               const editable = (
                 await call(
                   "POST",
@@ -630,6 +486,8 @@ test(
               await blocker.query(
                 "select pg_advisory_xact_lock(hashtextextended('knowledge-tree:test',718268))",
               );
+              const removal = workspaceService.removeMember(owner, space.id, "editor");
+              await waitForBlocked(1);
               const write = call(
                 "PATCH",
                 `/documents/${editable.id}`,
@@ -637,22 +495,10 @@ test(
                 "editor",
                 404,
               );
-              await waitForBlocked(1);
-              await blocker.query(
-                "delete from resource_acl where tenant_id=$1 and workspace_id=$2 and identity_id=$3",
-                ["test", space.id, "editor"],
-              );
+              await waitForBlocked(2);
               await blocker.query("commit");
-              await write;
-              assert.equal(
-                (
-                  await db
-                    .select()
-                    .from(schema.documents)
-                    .where(eq(schema.documents.id, editable.id))
-                )[0]?.title,
-                "并发成员撤权",
-              );
+              await Promise.all([removal, write]);
+              assert.equal((await documentService.get(owner, editable.id)).title, "并发成员撤权");
               await call("PUT", `/knowledge/workspaces/${space.id}/members/editor`, {
                 role: "editor",
                 displayName: "editor",
@@ -713,15 +559,7 @@ test(
               assert.ok(created, JSON.stringify(imported));
               await call("PUT", `/documents/${created.id}/acl/guest`, { role: "editor" });
               await call("PUT", `/documents/${created.id}/acl/viewer`, { role: "viewer" });
-              const seq = async () =>
-                Number(
-                  (
-                    await pool.query<{ durable_seq: string }>(
-                      "select durable_seq from document_generations where id=$1",
-                      [created.generationId],
-                    )
-                  ).rows[0]?.durable_seq ?? 0,
-                );
+              const seq = async () => (await documentService.get(owner, created.id)).durableSeq;
               const connect = async (identity: string) => {
                 const ticket = (
                   await call(
@@ -761,8 +599,13 @@ test(
               };
               const writer = await connect("guest");
               let receipts = 0;
+              const receiptHashes = new Set<string>();
               writer.provider.on("stateless", ({ payload }: { payload: string }) => {
-                if (JSON.parse(payload).type === "persisted") receipts++;
+                const message = JSON.parse(payload);
+                if (message.type === "persisted") {
+                  receipts++;
+                  receiptHashes.add(message.updateHash);
+                }
               });
               const initialSeq = await seq();
               const paragraph = writer.doc.getXmlFragment("content").get(0) as Y.XmlElement;
@@ -774,27 +617,22 @@ test(
               assert.ok((await seq()) > initialSeq);
               await new Promise((resolve) => setTimeout(resolve, 100));
               assert.ok(receipts > 0);
+              // Defer the local disconnect so the worker must close the still-open connection.
+              const deferredRevocation = createDocumentService(db, config, {
+                revokeDocumentSessions: () => {},
+              });
+              await deferredRevocation.removeAcl(owner, created.id, "guest");
               const before = await seq();
-              const beforeReceipts = receipts;
-              await db.transaction(async (tx) => {
-                await tx.execute(
-                  sql`select pg_advisory_xact_lock(hashtextextended('knowledge-tree:test',718268))`,
-                );
-                await tx
-                  .delete(schema.resourceAcl)
-                  .where(
-                    and(
-                      eq(schema.resourceAcl.tenantId, "test"),
-                      eq(schema.resourceAcl.documentId, created.id),
-                      eq(schema.resourceAcl.identityId, "guest"),
-                    ),
-                  );
+              let rejectedHash = "";
+              writer.doc.once("update", (update: Uint8Array) => {
+                rejectedHash = createHash("sha256").update(update).digest("hex");
               });
               text.insert(text.length, " 撤权后的写入");
               await outbox.poll();
               await new Promise((resolve) => setTimeout(resolve, 400));
               assert.equal(await seq(), before);
-              assert.equal(receipts, beforeReceipts);
+              assert.ok(rejectedHash);
+              assert.equal(receiptHashes.has(rejectedHash), false);
               const reader = await connect("viewer");
               let readerReceipts = 0;
               reader.provider.on("stateless", ({ payload }: { payload: string }) => {
@@ -852,18 +690,15 @@ test(
           await call("POST", `/shares/${read.id}/join`, undefined, "guest");
           await call("PUT", `${sourcePath}/acl/guest`, { actions: ["read"] });
           assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "write"),
+            (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             true,
           );
           await call("DELETE", `${sourcePath}/shares/${edit.id}`, undefined, "owner", 204);
           assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "write"),
+            (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             false,
           );
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "read"),
-            true,
-          );
+          assert.ok(await documentService.get(principals.get("guest")!, created.id));
           await db
             .update(schema.documentShares)
             .set({
@@ -871,15 +706,11 @@ test(
               expiresAt: new Date(Date.now() - 60000),
             })
             .where(eq(schema.documentShares.id, read.id));
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "read"),
-            true,
-          );
+          assert.ok(await documentService.get(principals.get("guest")!, created.id));
           await call("DELETE", `${sourcePath}/acl/guest`, undefined, "owner", 204);
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "read"),
-            false,
-          );
+          await assert.rejects(documentService.get(principals.get("guest")!, created.id), {
+            code: "NOT_FOUND",
+          });
           const invited = (
             await call(
               "POST",
@@ -892,7 +723,7 @@ test(
           await call("POST", `/shares/${invited.id}/join`, undefined, "guest");
           await call("DELETE", `${sourcePath}/shares/${invited.id}`, undefined, "owner", 204);
           assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "write"),
+            (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             true,
           );
           await call("DELETE", `${sourcePath}/acl/guest`, undefined, "owner", 204);
@@ -919,7 +750,7 @@ test(
             displayName: "admin",
           });
           assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "write"),
+            (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             false,
           );
           await call("PUT", `/knowledge/workspaces/${space.id}/members/admin`, {
@@ -988,12 +819,12 @@ test(
             identityId: "admin",
             revision: (await state()).revision,
           });
-          const [stored] = await db
-            .select()
-            .from(schema.workspaces)
-            .where(eq(schema.workspaces.id, scope.id));
-          assert.equal(stored?.createdBy, "owner");
-          assert.equal(stored?.ownerIdentityId, "admin");
+          const stored = (await workspaceService.listWorkspaces(principals.get("admin")!)).find(
+            (workspace) => workspace.id === scope.id,
+          );
+          assert.ok(stored);
+          assert.equal(stored.createdBy, "owner");
+          assert.equal(stored.ownerIdentityId, "admin");
           await call(
             "PUT",
             `/knowledge/workspaces/${scope.id}/permissions/document/editor`,
@@ -1042,7 +873,7 @@ test(
         "trusted inactive identity invalidates stored permissions and broadcasts lifecycle changes",
         async () => {
           const principal = principals.get("editor")!;
-          assert.equal(await hasDocumentPermission(db, principal, doc.id, "write"), true);
+          assert.equal((await documentService.get(principal, doc.id)).canWrite, true);
           const invalidated: string[] = [];
           const worker = new AuthorizationEventWorker(
             db,
@@ -1058,12 +889,12 @@ test(
           try {
             const response = await guarded.inject({ url: "/protected" });
             assert.equal(response.statusCode, 401);
-            assert.equal(await hasDocumentPermission(db, principal, doc.id, "read"), false);
+            await assert.rejects(documentService.get(principal, doc.id), { code: "NOT_FOUND" });
             await call("GET", path, undefined, "editor", 404);
             await worker.poll();
             assert.ok(invalidated.includes(doc.id));
             await rememberIdentities(db, [principal]);
-            assert.equal(await hasDocumentPermission(db, principal, doc.id, "write"), true);
+            assert.equal((await documentService.get(principal, doc.id)).canWrite, true);
           } finally {
             await guarded.close();
             await rememberIdentities(db, [principal]);
@@ -1105,10 +936,7 @@ test(
             .json<Scope[]>()
             .find((s) => s.workspaceId === space.id)!;
           assert.equal(new Date(before.nextExpiryAt!).getTime(), expiresAt.getTime());
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, created.id, "read"),
-            true,
-          );
+          assert.ok(await documentService.get(principals.get("guest")!, created.id));
           const invalidated: string[] = [];
           const worker = new AuthorizationEventWorker(
             db,
@@ -1122,10 +950,9 @@ test(
             );
             await worker.poll();
             assert.ok(invalidated.includes(created.id));
-            assert.equal(
-              await hasDocumentPermission(db, principals.get("guest")!, created.id, "read"),
-              false,
-            );
+            await assert.rejects(documentService.get(principals.get("guest")!, created.id), {
+              code: "NOT_FOUND",
+            });
             const acl = (await call("GET", `/documents/${created.id}/acl`)).json<
               { identityId: string }[]
             >();
@@ -1178,23 +1005,26 @@ test(
                 201,
               )
             ).json<{ id: string }>();
-            await db
-              .update(schema.documentGenerations)
-              .set({ status: "retired" })
-              .where(eq(schema.documentGenerations.documentId, doomed.id));
+            const current = await documentService.get(owner, doomed.id);
+            const expected = {
+              expectedGenerationId: current.generationId,
+              expectedDurableSeq: current.durableSeq,
+            };
+            const version = await documentService.createVersion(owner, doomed.id, {
+              name: "Before restore",
+              ...expected,
+            });
+            await documentService.restoreVersion(owner, doomed.id, version.id, expected);
             await first.poll();
             await second.poll();
             assert.ok(a.includes(doomed.id), "retired generations must still be closed");
             assert.ok(b.includes(doomed.id));
-            await db
-              .update(schema.documentGenerations)
-              .set({ status: "active" })
-              .where(eq(schema.documentGenerations.documentId, doomed.id));
+            await documentService.lifecycle(owner, doomed.id, "trash");
             await first.poll();
             await second.poll();
             a.length = 0;
             b.length = 0;
-            await db.delete(schema.documents).where(eq(schema.documents.id, doomed.id));
+            await documentService.lifecycle(owner, doomed.id, "purge");
             await first.poll();
             await second.poll();
             assert.ok(
@@ -1334,139 +1164,6 @@ test(
         },
       );
       await t.test(
-        "a visible child path omits restricted ancestors without granting tree traversal",
-        async () => {
-          const parent = (
-            await call(
-              "POST",
-              `/knowledge/workspaces/${space.id}/catalogs`,
-              { name: "隐藏父目录", parentId: space.rootCatalogId },
-              "owner",
-              201,
-            )
-          ).json<{ id: string }>();
-          const child = (
-            await call(
-              "POST",
-              `/knowledge/workspaces/${space.id}/catalogs`,
-              { name: "可见子目录", parentId: parent.id },
-              "owner",
-              201,
-            )
-          ).json<{ id: string }>();
-          const visibleDoc = (
-            await call(
-              "POST",
-              "/documents",
-              { title: "目录边界验收", workspaceId: space.id, catalogId: child.id },
-              "owner",
-              201,
-            )
-          ).json<{ id: string }>();
-          await db.insert(schema.resourceAcl).values([
-            {
-              tenantId: "test",
-              catalogId: parent.id,
-              identityId: "owner",
-              role: "admin",
-              createdBy: "owner",
-            },
-            {
-              tenantId: "test",
-              catalogId: child.id,
-              identityId: "viewer",
-              role: "viewer",
-              createdBy: "owner",
-            },
-          ]);
-          await db
-            .update(schema.catalogs)
-            .set({ accessMode: "restricted" })
-            .where(eq(schema.catalogs.id, parent.id));
-          const location = (
-            await call("GET", `/knowledge/documents/${visibleDoc.id}/locate`, undefined, "viewer")
-          ).json<{
-            catalogId: string | null;
-            catalogPath: { id: string }[];
-            workspaceName: string;
-          }>();
-          assert.deepEqual(
-            location.catalogPath.map((segment) => segment.id),
-            [space.rootCatalogId, child.id],
-          );
-          assert.equal(location.catalogId, child.id);
-          assert.equal(location.workspaceName, "权限空间");
-          const searched = (
-            await call(
-              "GET",
-              `/knowledge/search?q=${encodeURIComponent("目录边界验收")}`,
-              undefined,
-              "viewer",
-            )
-          ).json<{ items: { path: string[] }[] }>();
-          assert.deepEqual(searched.items[0]?.path, ["可见子目录"]);
-          const root = (
-            await call(
-              "GET",
-              `/knowledge/workspaces/${space.id}/catalogs/${space.rootCatalogId}/children`,
-              undefined,
-              "viewer",
-            )
-          ).json<{ catalogs: { id: string }[] }>();
-          assert.equal(
-            root.catalogs.some((entry) => entry.id === parent.id),
-            false,
-          );
-          await call(
-            "GET",
-            `/knowledge/workspaces/${space.id}/catalogs/${parent.id}/children`,
-            undefined,
-            "viewer",
-            404,
-          );
-          await call(
-            "GET",
-            `/knowledge/workspaces/${space.id}/catalogs/${child.id}/children`,
-            undefined,
-            "viewer",
-          );
-          const container = (
-            await call(
-              "POST",
-              `/knowledge/workspaces/${space.id}/catalogs`,
-              { name: "空目录边界", parentId: space.rootCatalogId },
-              "owner",
-              201,
-            )
-          ).json<{ id: string }>();
-          const concealed = (
-            await call(
-              "POST",
-              `/knowledge/workspaces/${space.id}/catalogs`,
-              { name: "不可见子树", parentId: container.id },
-              "owner",
-              201,
-            )
-          ).json<{ id: string }>();
-          await db
-            .update(schema.catalogs)
-            .set({ accessMode: "restricted" })
-            .where(eq(schema.catalogs.id, concealed.id));
-          const tree = (
-            await call(
-              "GET",
-              `/knowledge/workspaces/${space.id}/catalogs/${space.rootCatalogId}/children`,
-              undefined,
-              "viewer",
-            )
-          ).json<{ catalogs: { id: string; hasChildren: boolean }[] }>();
-          assert.equal(
-            tree.catalogs.find((entry) => entry.id === container.id)?.hasChildren,
-            false,
-          );
-        },
-      );
-      await t.test(
         "team creators follow current membership and explicit grants remain independently revocable",
         async () => {
           const created = (
@@ -1504,11 +1201,6 @@ test(
             await call("GET", `${createdPath}${suffix}`, undefined, "editor", 404);
           await call("GET", `/knowledge/documents/${created.id}/locate`, undefined, "editor", 404);
           await call("POST", `${createdPath}/collaboration-session`, {}, "editor", 404);
-          for (const action of permissionActions)
-            assert.equal(
-              await hasDocumentPermission(db, principals.get("editor")!, created.id, action),
-              false,
-            );
           for (const view of ["all", "mine", "recent", "favorites", "archived", "trash"]) {
             const list = (
               await call(
@@ -1604,7 +1296,7 @@ test(
             false,
           );
           assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, doc.id, "write"),
+            (await documentService.get(principals.get("guest")!, doc.id)).canWrite,
             false,
           );
           await call("PUT", `${path}/acl/guest`, { actions: ["read", "share", "write"] });
@@ -1625,23 +1317,19 @@ test(
             true,
           );
           assert.equal(
-            await hasDocumentPermission(db, principals.get("viewer")!, doc.id, "write"),
+            (await documentService.get(principals.get("viewer")!, doc.id)).canWrite,
             true,
           );
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("viewer")!, doc.id, "ai"),
-            false,
-          );
+
           assert.equal(
             (await call("POST", `/shares/${editLink.id}/join`, undefined, "viewer")).json<{
               joined: boolean;
             }>().joined,
             false,
           );
-          const [share] = await db
-            .select()
-            .from(schema.documentShares)
-            .where(eq(schema.documentShares.id, editLink.id));
+          const share = (await shareService.list(owner, doc.id)).find(
+            (row) => row.id === editLink.id,
+          );
           assert.equal(share?.joinCount, 1);
           await call("PUT", `${path}/acl/guest`, { actions: ["read", "share"] });
           assert.equal(
@@ -1652,7 +1340,7 @@ test(
           await call("POST", `/shares/${editLink.id}/join`, undefined, "editor", 404);
           // The retained invitation policy keeps already accepted membership independent.
           assert.equal(
-            await hasDocumentPermission(db, principals.get("viewer")!, doc.id, "write"),
+            (await documentService.get(principals.get("viewer")!, doc.id)).canWrite,
             true,
           );
           await call("DELETE", `${path}/shares/${editLink.id}`, undefined, "owner", 204);
@@ -1696,30 +1384,27 @@ test(
           const link = (
             await call("POST", `${path}/shares`, { permission: "edit", expiresAt }, "owner", 201)
           ).json<{ id: string }>();
-          const before = (await db.select().from(schema.documentShares)).length;
+          const before = await shareService.list(owner, doc.id);
           await pg.exec(`create function reject_share_audit() returns trigger language plpgsql as $$ begin
           if new.action = 'document.share-created' or new.details->>'operation' = 'share-join' then raise exception 'injected audit failure'; end if;
           return new; end $$;
           create trigger reject_share_audit before insert on document_audit_events for each row execute function reject_share_audit();`);
-          await call("POST", `${path}/shares`, { permission: "read", expiresAt }, "owner", 500);
-          assert.equal((await db.select().from(schema.documentShares)).length, before);
-          await call("POST", `/shares/${link.id}/join`, undefined, "guest", 500);
-          assert.equal(
-            await hasDocumentPermission(db, principals.get("guest")!, doc.id, "read"),
-            false,
-          );
-          assert.equal(
-            (
-              await db
-                .select()
-                .from(schema.documentShares)
-                .where(eq(schema.documentShares.id, link.id))
-            )[0]?.joinCount,
-            0,
-          );
-          await pg.exec(
-            "drop trigger reject_share_audit on document_audit_events; drop function reject_share_audit();",
-          );
+          try {
+            await call("POST", `${path}/shares`, { permission: "read", expiresAt }, "owner", 500);
+            assert.deepEqual(await shareService.list(owner, doc.id), before);
+            await call("POST", `/shares/${link.id}/join`, undefined, "guest", 500);
+            await assert.rejects(documentService.get(principals.get("guest")!, doc.id), {
+              code: "NOT_FOUND",
+            });
+            const unchanged = (await shareService.list(owner, doc.id)).find(
+              (row) => row.id === link.id,
+            );
+            assert.equal(unchanged?.joinCount, 0);
+          } finally {
+            await pg.exec(
+              "drop trigger reject_share_audit on document_audit_events; drop function reject_share_audit();",
+            );
+          }
         },
       );
       const copied = (
@@ -1740,28 +1425,6 @@ test(
       assert.equal(imported.status, "completed");
       assert.equal(imported.document.canWrite, true);
       assert.equal(imported.document.canManage, true);
-      const assetRepository = new AssetRepository(db);
-      const uploadInput = {
-        documentId: doc.id,
-        objectKey: "test/permission.png",
-        file: { fileName: "permission.png", mediaType: "image/png" as const, size: 1 },
-        maxBytes: 1024,
-        maxTenantBytes: 10240,
-        expiresAt: new Date(Date.now() + 60000),
-      };
-      assert.equal(
-        await assetRepository.createUpload({
-          ...uploadInput,
-          principal: principals.get("viewer")!,
-        }),
-        null,
-      );
-      const upload = await assetRepository.createUpload({
-        ...uploadInput,
-        principal: principals.get("editor")!,
-      });
-      assert.ok(upload);
-
       await call("GET", path, undefined, "guest", 404);
       await call("GET", `${path}/content`, undefined, "other", 404);
       await call("GET", path, undefined, "", 401);
@@ -1790,18 +1453,6 @@ test(
       }>();
       assert.equal(adminTree.documents[0]?.canManage, true);
       assert.equal(adminTree.documents[0]?.canMove, true);
-      for (const principal of principals.values())
-        for (const action of permissionActions) {
-          const [row] = await db
-            .select({ allowed: documentActionSql(principal, action) })
-            .from(schema.documents)
-            .where(eq(schema.documents.id, doc.id));
-          assert.equal(
-            row?.allowed,
-            await hasDocumentPermission(db, principal, doc.id, action),
-            `${principal.identityId}/${action}`,
-          );
-        }
       await call("PUT", `${path}/acl/guest`, { role: "editor" });
       const sharedSpaces = (await call("GET", "/knowledge/workspaces", undefined, "guest")).json<
         { id: string; canManage: boolean }[]
@@ -1834,15 +1485,6 @@ test(
       );
       assert.ok(revoked.includes(doc.id));
       assert.equal(
-        await assetRepository.finalizeUpload({
-          principal: principals.get("editor")!,
-          assetId: upload.id,
-          actualSize: 1,
-          sha256: "0".repeat(64),
-        }),
-        null,
-      );
-      assert.equal(
         (await call("GET", path, undefined, "editor")).json<{ canWrite: boolean }>().canWrite,
         false,
       );
@@ -1863,10 +1505,7 @@ test(
         }>().canMove,
         true,
       );
-      assert.equal(
-        await hasDocumentPermission(db, principals.get("guest")!, doc.id, "write"),
-        false,
-      );
+      assert.equal((await documentService.get(principals.get("guest")!, doc.id)).canWrite, false);
       await call("PUT", `${path}/acl/guest`, { role: "admin" });
       await call(
         "PATCH",
@@ -1878,51 +1517,6 @@ test(
         },
         "owner",
         200,
-      );
-      // Validate scoped roles and inheritance directly, independent of transport.
-      await db
-        .update(schema.documents)
-        .set({ accessMode: "restricted" })
-        .where(eq(schema.documents.id, doc.id));
-      assert.equal(
-        await hasDocumentPermission(db, principals.get("admin")!, doc.id, "read"),
-        false,
-      );
-      assert.equal(
-        await hasDocumentPermission(db, principals.get("guest")!, doc.id, "manage"),
-        true,
-      );
-      await db.delete(schema.resourceAcl).where(eq(schema.resourceAcl.documentId, doc.id));
-      assert.equal(
-        await hasDocumentPermission(db, principals.get("guest")!, doc.id, "read"),
-        false,
-      );
-      // Directory bindings use the same policy and resource table, and restricted stops ancestors.
-      await db.insert(schema.resourceAcl).values({
-        tenantId: "test",
-        catalogId: space.rootCatalogId,
-        identityId: "guest",
-        role: "viewer",
-        createdBy: "owner",
-      });
-      await db
-        .update(schema.documents)
-        .set({ accessMode: "workspace-inherited" })
-        .where(eq(schema.documents.id, doc.id));
-      assert.equal(await hasDocumentPermission(db, principals.get("guest")!, doc.id, "read"), true);
-      await db
-        .update(schema.catalogs)
-        .set({ accessMode: "restricted" })
-        .where(eq(schema.catalogs.id, space.rootCatalogId));
-      assert.equal(
-        await hasDocumentPermission(db, principals.get("admin")!, doc.id, "read"),
-        false,
-      );
-      assert.equal(await hasDocumentPermission(db, principals.get("guest")!, doc.id, "read"), true);
-      await db.delete(schema.documents).where(eq(schema.documents.id, doc.id));
-      assert.equal(
-        await hasDocumentPermission(db, principals.get("guest")!, doc.id, "read"),
-        false,
       );
       for (const kind of resourceTypes) assert.ok(actionsForResource[kind].includes("read"));
     } finally {

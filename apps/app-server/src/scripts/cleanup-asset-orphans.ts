@@ -30,11 +30,11 @@ const storage = new AssetObjectStorage(config);
 try {
   await storage.initialize();
   const service = new AssetService(new AssetRepository(createDatabase(pool)), storage, {
-    maxBytes: config.ASSET_UPLOAD_MAX_BYTES,
+    maxBytes: 10_485_760,
     maxTenantBytes: TENANT_MAX_ASSET_BYTES,
-    uploadTtlSeconds: config.ASSET_UPLOAD_SESSION_TTL_SECONDS,
-    accessUrlTtlSeconds: config.ASSET_ACCESS_URL_TTL_SECONDS,
-    orphanRetentionSeconds: config.ASSET_ORPHAN_RETENTION_SECONDS,
+    uploadTtlSeconds: 3_600, // 1 hour
+    accessUrlTtlSeconds: 60,
+    orphanRetentionSeconds: 86_400,
   });
   const result = await service.cleanOrphans();
   process.stdout.write(`Removed ${result.deleted} orphaned asset object(s).\n`);

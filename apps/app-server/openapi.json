@@ -4685,7 +4685,6 @@
               "documentId",
               "schemaVersion",
               "extensions",
-              "snapshotRevision",
               "content"
             ],
             "properties": {
@@ -4742,7 +4741,6 @@
               "documentId",
               "schemaVersion",
               "extensions",
-              "snapshotRevision",
               "content",
               "generationId",
               "durableSeq"
@@ -5335,34 +5333,10 @@
                       "enum": [
                         "ok"
                       ]
-                    },
-                    "documentProjection": {
-                      "type": "object",
-                      "properties": {
-                        "pending": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "processing": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "dead": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      },
-                      "required": [
-                        "pending",
-                        "processing",
-                        "dead"
-                      ],
-                      "additionalProperties": false
                     }
                   },
                   "required": [
-                    "status",
-                    "documentProjection"
+                    "status"
                   ],
                   "additionalProperties": false
                 }
@@ -12921,11 +12895,6 @@
                       "minimum": 0,
                       "nullable": true
                     },
-                    "snapshotRevision": {
-                      "type": "integer",
-                      "exclusiveMinimum": true,
-                      "minimum": 0
-                    },
                     "content": {
                       "$ref": "#/components/schemas/DocumentContent"
                     }
@@ -12936,8 +12905,7 @@
                     "schemaVersion",
                     "extensions",
                     "generationId",
-                    "durableSeq",
-                    "snapshotRevision"
+                    "durableSeq"
                   ],
                   "additionalProperties": false
                 }
@@ -16142,11 +16110,6 @@
                       "minimum": 0,
                       "nullable": true
                     },
-                    "snapshotRevision": {
-                      "type": "integer",
-                      "exclusiveMinimum": true,
-                      "minimum": 0
-                    },
                     "content": {}
                   },
                   "required": [
@@ -16155,8 +16118,7 @@
                     "schemaVersion",
                     "extensions",
                     "generationId",
-                    "durableSeq",
-                    "snapshotRevision"
+                    "durableSeq"
                   ],
                   "additionalProperties": false
                 }

@@ -26,15 +26,11 @@ export async function assertWorkspaceMemberCapacity(
 }
 
 export function workspaceRole(
-  workspace: Pick<
-    typeof workspaces.$inferSelect,
-    "kind" | "createdBy" | "ownerIdentityId" | "personalOwnerId"
-  >,
+  workspace: Pick<typeof workspaces.$inferSelect, "kind" | "createdBy" | "ownerIdentityId">,
   identityId: string,
   memberRole?: "admin" | "editor" | "viewer" | null,
 ): "owner" | "admin" | "editor" | "viewer" {
-  if (workspace.kind === "personal")
-    return workspace.personalOwnerId === identityId ? "owner" : "viewer";
+  if (workspace.kind === "personal") return workspace.createdBy === identityId ? "owner" : "viewer";
   return workspace.ownerIdentityId === identityId ? "owner" : (memberRole ?? "viewer");
 }
 
@@ -80,7 +76,7 @@ export async function workspaceAccess(
   const isMember =
     active &&
     (workspace.kind === "personal"
-      ? workspace.personalOwnerId === principal.identityId
+      ? workspace.createdBy === principal.identityId
       : workspace.ownerIdentityId === principal.identityId || member !== undefined);
   const engine = await policyEnforcer(
     await loadPolicyOverrides(db, principal.tenantId, workspaceId),
