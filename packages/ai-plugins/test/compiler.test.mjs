@@ -14,7 +14,6 @@ const snapshot = {
   durableSeq: 12,
   schemaVersion: 6,
   extensions: [],
-  snapshotRevision: 1,
   content: { type: "doc", content: [paragraph("block_a", "第一段原文内容")] },
 };
 const document = {

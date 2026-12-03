@@ -23,8 +23,8 @@ export async function startServer(
       ? { identityAuthenticator: options.identityAuthenticator }
       : {}),
     sessionRevoker: {
-      revokeDocumentSessions(documentId, generationId, identityId) {
-        collaborationRef.current?.revokeDocumentSessions(documentId, generationId, identityId);
+      revokeDocumentSessions(documentId, generationId, userId) {
+        collaborationRef.current?.revokeDocumentSessions(documentId, generationId, userId);
       },
     },
     collaborationOwner: {

@@ -29,7 +29,7 @@ export class AiDocumentAccess {
         generationId: documentGenerations.id,
         durableSeq: documentGenerations.durableSeq,
         // 载荷授权键：与索引 Worker 盖章用同一条 SQL 判定，签发端只需挑组键。
-        aclKeys: documentAclKeysSql(principal.tenantId, {
+        aclKeys: documentAclKeysSql({
           documentId: documents.id,
           workspaceId: documents.workspaceId,
           catalogId: documents.catalogId,
@@ -48,13 +48,9 @@ export class AiDocumentAccess {
           eq(documentGenerations.status, "active"),
         ),
       )
-      .innerJoin(
-        workspaces,
-        and(eq(workspaces.tenantId, documents.tenantId), eq(workspaces.id, documents.workspaceId)),
-      )
+      .innerJoin(workspaces, and(eq(workspaces.id, documents.workspaceId)))
       .where(
         and(
-          eq(documents.tenantId, principal.tenantId),
           eq(documents.status, "active"),
           workspaceId ? eq(documents.workspaceId, workspaceId) : undefined,
           ids ? inArray(documents.id, [...ids]) : undefined,
@@ -84,10 +80,7 @@ export class AiDocumentAccess {
         >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
       })
       .from(documents)
-      .innerJoin(
-        workspaces,
-        and(eq(workspaces.tenantId, documents.tenantId), eq(workspaces.id, documents.workspaceId)),
-      )
+      .innerJoin(workspaces, and(eq(workspaces.id, documents.workspaceId)))
       .innerJoin(
         documentGenerations,
         and(
@@ -95,13 +88,7 @@ export class AiDocumentAccess {
           eq(documentGenerations.status, "active"),
         ),
       )
-      .where(
-        and(
-          eq(documents.tenantId, principal.tenantId),
-          eq(documents.id, id),
-          eq(documents.status, "active"),
-        ),
-      )
+      .where(and(eq(documents.id, id), eq(documents.status, "active")))
       .limit(1)
       .$dynamic();
     if (lock) query = query.for("share", { of: documents });

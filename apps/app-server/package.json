@@ -33,8 +33,10 @@
     "test:documents": "tsx --test src/modules/documents/document-persistence.test.ts",
     "test:ai": "tsx --test src/modules/ai/assistant.service.test.ts src/modules/rag/rag.service.test.ts",
     "maintenance:compact-updates": "tsx src/scripts/compact-document-updates.ts",
-    "projection:backfill": "tsx src/scripts/projection-backfill.ts",
-    "maintenance:repair-block-ids": "tsx src/scripts/repair-duplicate-block-ids.ts"
+    "maintenance:repair-block-ids": "tsx src/scripts/repair-duplicate-block-ids.ts",
+    "db:push": "drizzle-kit push --config database/drizzle.config.ts && pnpm db:hooks",
+    "db:hooks": "tsx src/scripts/apply-authorization-hooks.ts",
+    "predb:push": "pnpm build"
   },
   "dependencies": {
     "@fastify/swagger": "^9.4.0",

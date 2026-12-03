@@ -96,7 +96,6 @@ test(
 test("the original provider failure is logged before a failed release with document context", async (t) => {
   const { service, repository, clients, failures } = setup(t);
   const job: IndexJob = {
-    tenantId: "t1",
     documentId: "doc1",
     workspaceId: null,
     documentTitle: "private-title",
@@ -136,7 +135,6 @@ test("the original provider failure is logged before a failed release with docum
     ],
   );
   assert.equal(failures[0]!.details.documentId, job.documentId);
-  assert.equal(failures[0]!.details.tenantId, job.tenantId);
   assert.equal(failures[0]!.details.errors[0]!.status, 401);
   assert.equal(failures[1]!.details.errors[0]!.code, "ECONNREFUSED");
   assert.doesNotMatch(JSON.stringify(failures), /test-key-never-log|private-/);

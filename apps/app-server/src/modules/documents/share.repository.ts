@@ -23,14 +23,13 @@ const SHARE_INVALID_MESSAGE = "分享链接已失效或已被撤销";
 export type SharePermission = "read" | "edit";
 
 type ShareRow = {
-  tenantId: string;
   id: string;
   documentId: string;
   permission: string;
   kind: "invite" | "access";
   expiresAt: Date;
   revokedAt: Date | null;
-  createdBy: string;
+  createdBy: number;
   joinCount: number;
   createdAt: Date;
 };
@@ -40,7 +39,7 @@ export type PublicShareState = "active" | "expired" | "revoked" | "unknown";
 // Left-joined shape: every document/generation column is nullable until narrowed.
 type ShareWithDocumentRow = {
   shareId: string;
-  tenantId: string;
+
   documentId: string;
   permission: string;
   expiresAt: Date;
@@ -73,7 +72,6 @@ export type PublicShareDetail = {
 };
 
 export type PublicShareDocument = {
-  tenantId: string;
   documentId: string;
   title: string;
   icon: string | null;
@@ -109,8 +107,7 @@ function shareActions(permission: string): readonly PermissionAction[] {
 
 function grantorCanDelegateSql() {
   const principal = {
-    tenantId: sql`document_shares.tenant_id`,
-    identityId: sql`document_shares.created_by`,
+    userId: sql`document_shares.created_by`,
   };
   return sql<boolean>`(${documentActionSql(principal, "read", undefined, false)} and ${documentActionSql(principal, "share", undefined, false)}
     and (document_shares.permission = 'read' or (${documentActionSql(principal, "write", undefined, false)} and ${documentActionSql(principal, "comment", undefined, false)})))`;
@@ -124,13 +121,12 @@ export class ShareRepository {
 
   async create(principal: Principal, documentId: string, input: CreateShareInput) {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const [document] = await tx
         .select({ id: documents.id })
         .from(documents)
         .where(
           and(
-            eq(documents.tenantId, principal.tenantId),
             eq(documents.id, documentId),
             eq(documents.status, "active"),
             documentActionSql(principal, "share"),
@@ -149,19 +145,17 @@ export class ShareRepository {
       const [row] = await tx
         .insert(documentShares)
         .values({
-          tenantId: principal.tenantId,
           id,
           documentId,
           permission: input.permission,
           kind: input.kind ?? "invite",
           expiresAt,
-          createdBy: principal.identityId,
+          createdBy: principal.userId,
         })
         .returning();
       if (!row) throw new Error("Share insert returned no row");
       await tx.insert(documentAuditEvents).values({
-        tenantId: principal.tenantId,
-        actorIdentityId: principal.identityId,
+        actorUserId: principal.userId,
         action: "document.share-created",
         resourceId: documentId,
         details: { shareId: id, permission: input.permission, expiresAt: input.expiresAt },
@@ -173,20 +167,14 @@ export class ShareRepository {
   async list(principal: Principal, documentId: string) {
     const document = await this.documents.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "share",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
     const rows = await this.db
       .select()
       .from(documentShares)
-      .where(
-        and(
-          eq(documentShares.tenantId, principal.tenantId),
-          eq(documentShares.documentId, documentId),
-        ),
-      )
+      .where(and(eq(documentShares.documentId, documentId)))
       .orderBy(desc(documentShares.createdAt), desc(documentShares.id))
       .limit(50);
     return rows.map(presentShare);
@@ -194,21 +182,15 @@ export class ShareRepository {
 
   async revoke(principal: Principal, documentId: string, shareId: string): Promise<void> {
     await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const [share] = await tx
         .select()
         .from(documentShares)
-        .where(
-          and(
-            eq(documentShares.tenantId, principal.tenantId),
-            eq(documentShares.documentId, documentId),
-            eq(documentShares.id, shareId),
-          ),
-        )
+        .where(and(eq(documentShares.documentId, documentId), eq(documentShares.id, shareId)))
         .for("update")
         .limit(1);
       if (!share) throw new DomainError("NOT_FOUND", "Share link not found");
-      if (share.createdBy !== principal.identityId) {
+      if (share.createdBy !== principal.userId) {
         if (!(await hasDocumentPermission(tx, principal, documentId, "share")))
           throw new DomainError("NOT_FOUND", "Document not found");
       }
@@ -216,10 +198,9 @@ export class ShareRepository {
       await tx
         .update(documentShares)
         .set({ revokedAt: new Date() })
-        .where(and(eq(documentShares.tenantId, share.tenantId), eq(documentShares.id, shareId)));
+        .where(and(eq(documentShares.id, shareId)));
       await tx.insert(documentAuditEvents).values({
-        tenantId: principal.tenantId,
-        actorIdentityId: principal.identityId,
+        actorUserId: principal.userId,
         action: "document.share-revoked",
         resourceId: documentId,
         details: { shareId },
@@ -228,14 +209,13 @@ export class ShareRepository {
   }
 
   /**
-   * Capability lookup by share id alone (no tenant known for anonymous callers).
+   * Capability lookup by share id for anonymous callers.
    * The 128-bit UUID id is the capability; a miss never reveals which part failed.
    */
   private async findShareWithDocument(shareId: string) {
     const [row] = await this.db
       .select({
         shareId: documentShares.id,
-        tenantId: documentShares.tenantId,
         documentId: documentShares.documentId,
         permission: documentShares.permission,
         kind: documentShares.kind,
@@ -251,13 +231,7 @@ export class ShareRepository {
         grantorCanDelegate: grantorCanDelegateSql(),
       })
       .from(documentShares)
-      .leftJoin(
-        documents,
-        and(
-          eq(documents.tenantId, documentShares.tenantId),
-          eq(documents.id, documentShares.documentId),
-        ),
-      )
+      .leftJoin(documents, and(eq(documents.id, documentShares.documentId)))
       .leftJoin(
         documentGenerations,
         and(
@@ -285,7 +259,6 @@ export class ShareRepository {
     )
       return null;
     return {
-      tenantId: row.tenantId,
       documentId: row.documentId,
       title: row.title,
       icon: row.icon,
@@ -351,7 +324,6 @@ export class ShareRepository {
     const document = await this.requireActivePublicDocument(shareId);
     // Anonymous visitors are always read-only; the edit tier only applies after join.
     const snapshot = await this.documents.findProjectionContentSnapshot(
-      document.tenantId,
       document.documentId,
       document.generationId,
     );
@@ -380,7 +352,6 @@ export class ShareRepository {
       .from(assets)
       .where(
         and(
-          eq(assets.tenantId, document.tenantId),
           eq(assets.id, assetId),
           eq(assets.documentId, document.documentId),
           eq(assets.status, "ready"),
@@ -396,51 +367,36 @@ export class ShareRepository {
     shareId: string,
   ): Promise<{ joined: boolean; documentId: string }> {
     return this.db.transaction(async (tx) => {
-      // Same tenant lock as membership, policy, access-mode and tree mutations.
+      // Same tree lock as membership, policy, access-mode and tree mutations.
       // Recheck all authority after locking; a preflight read is never sufficient.
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const [share] = await tx
         .select()
         .from(documentShares)
-        .where(and(eq(documentShares.tenantId, principal.tenantId), eq(documentShares.id, shareId)))
+        .where(and(eq(documentShares.id, shareId)))
         .for("update")
         .limit(1);
-      if (!share || share.tenantId !== principal.tenantId)
-        throw new DomainError("NOT_FOUND", SHARE_INVALID_MESSAGE);
+      if (!share) throw new DomainError("NOT_FOUND", SHARE_INVALID_MESSAGE);
       if (shareState(share, new Date()) !== "active")
         throw new DomainError("NOT_FOUND", SHARE_INVALID_MESSAGE);
       const [document] = await tx
         .select({ id: documents.id })
         .from(documents)
-        .where(
-          and(
-            eq(documents.tenantId, share.tenantId),
-            eq(documents.id, share.documentId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, share.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) throw new DomainError("NOT_FOUND", SHARE_INVALID_MESSAGE);
 
       const actions = shareActions(share.permission);
-      const grantor = { tenantId: share.tenantId, identityId: share.createdBy };
+      const grantor = { userId: share.createdBy };
       for (const action of ["share" as const, ...actions])
         if (!(await hasDocumentPermission(tx, grantor, share.documentId, action)))
           throw new DomainError("NOT_FOUND", SHARE_INVALID_MESSAGE);
       const [delegation] = await tx
         .select({ allowed: grantorCanDelegateSql() })
         .from(documentShares)
-        .innerJoin(
-          documents,
-          and(
-            eq(documents.tenantId, documentShares.tenantId),
-            eq(documents.id, documentShares.documentId),
-          ),
-        )
-        .where(
-          and(eq(documentShares.tenantId, principal.tenantId), eq(documentShares.id, shareId)),
-        );
+        .innerJoin(documents, and(eq(documents.id, documentShares.documentId)))
+        .where(and(eq(documentShares.id, shareId)));
       if (!delegation?.allowed) throw new DomainError("NOT_FOUND", SHARE_INVALID_MESSAGE);
       const alreadyAllowed: boolean[] = [];
       for (const action of actions)
@@ -452,9 +408,8 @@ export class ShareRepository {
         const grants = await tx
           .insert(resourceAcl)
           .values({
-            tenantId: principal.tenantId,
             documentId: share.documentId,
-            identityId: principal.identityId,
+            userId: principal.userId,
             role: action,
             sourceShareId: shareId,
             createdBy: share.createdBy,
@@ -467,21 +422,19 @@ export class ShareRepository {
       await tx
         .update(documentShares)
         .set({ joinCount: sql`${documentShares.joinCount} + 1` })
-        .where(and(eq(documentShares.tenantId, share.tenantId), eq(documentShares.id, shareId)));
+        .where(and(eq(documentShares.id, shareId)));
       await insertNotifications(tx, [
         {
-          tenantId: principal.tenantId,
           actorId: share.createdBy,
-          recipientId: principal.identityId,
+          recipientId: principal.userId,
           type: "share",
-          eventKey: `share:${shareId}:${principal.identityId}`,
+          eventKey: `share:${shareId}:${principal.userId}`,
           documentId: share.documentId,
           message: "你通过分享链接获得了文档访问权限",
         },
       ]);
       await tx.insert(documentAuditEvents).values({
-        tenantId: principal.tenantId,
-        actorIdentityId: principal.identityId,
+        actorUserId: principal.userId,
         action: "document.acl-updated",
         resourceId: share.documentId,
         details: { operation: "share-join", shareId, actions },

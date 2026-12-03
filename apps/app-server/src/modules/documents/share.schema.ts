@@ -53,7 +53,7 @@ export const shareSchema = z
     kind: z.enum(["invite", "access"]),
     expiresAt: z.string().datetime(),
     revokedAt: z.string().datetime().nullable(),
-    createdBy: z.string(),
+    createdBy: z.number().int().positive().max(2147483647),
     joinCount: z.number().int().nonnegative(),
     createdAt: z.string().datetime(),
   })

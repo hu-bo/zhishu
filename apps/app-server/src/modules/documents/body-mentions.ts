@@ -13,13 +13,12 @@ import { documentActionSql } from "../authorization/permissions.js";
 export async function recordBodyMentionNotifications(
   db: Pick<Database, "select" | "insert">,
   input: {
-    tenantId: string;
     documentId: string;
     workspaceId: string;
     generationId: string;
     previousSeq: number;
     durableSeq: number;
-    actorId: string;
+    actorId: number;
     content: DocumentContent;
   },
 ) {
@@ -32,7 +31,6 @@ export async function recordBodyMentionNotifications(
     .innerJoin(documents, eq(documents.id, documentGenerations.documentId))
     .where(
       and(
-        eq(documents.tenantId, input.tenantId),
         eq(documentGenerations.documentId, input.documentId),
         eq(documentGenerations.id, input.generationId),
         eq(documentGenerations.durableSeq, input.previousSeq),
@@ -43,28 +41,26 @@ export async function recordBodyMentionNotifications(
   if (!priorContent)
     throw new DomainError("CONFLICT", "正文保存基线暂不可用，请稍后重试；本机草稿已保留。");
   const known = new Set(
-    collectDocumentMentions(priorContent).map((m) => JSON.stringify([m.blockId, m.identityId])),
+    collectDocumentMentions(priorContent).map((m) => JSON.stringify([m.blockId, m.userId])),
   );
   const recipients = [
     ...new Set(
       current
         .filter(
-          (m) =>
-            !known.has(JSON.stringify([m.blockId, m.identityId])) && m.identityId !== input.actorId,
+          (m) => !known.has(JSON.stringify([m.blockId, m.userId])) && m.userId !== input.actorId,
         )
-        .map((m) => m.identityId),
+        .map((m) => m.userId),
     ),
   ];
   if (!recipients.length) return;
   if (recipients.length > 100)
     throw new DomainError("VALIDATION_ERROR", "单次修改最多新增 100 位被提及成员");
   const visible = await db
-    .select({ identityId: identityProfiles.identityId })
+    .select({ userId: identityProfiles.id })
     .from(identityProfiles)
     .where(
       and(
-        eq(identityProfiles.tenantId, input.tenantId),
-        inArray(identityProfiles.identityId, recipients),
+        inArray(identityProfiles.id, recipients),
         exists(
           db
             .select({ one: sql`1` })
@@ -74,8 +70,7 @@ export async function recordBodyMentionNotifications(
                 eq(documents.id, input.documentId),
                 documentActionSql(
                   {
-                    tenantId: input.tenantId,
-                    identityId: identityProfiles.identityId,
+                    userId: identityProfiles.id,
                   },
                   "read",
                 ),
@@ -89,8 +84,7 @@ export async function recordBodyMentionNotifications(
   await insertNotifications(
     db,
     visible.map((member) => ({
-      tenantId: input.tenantId,
-      recipientId: member.identityId,
+      recipientId: member.userId,
       actorId: input.actorId,
       type: "mention",
       eventKey: `body-mention:${input.documentId}:${input.generationId}:${input.durableSeq}`,

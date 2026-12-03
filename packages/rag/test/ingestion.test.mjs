@@ -42,7 +42,6 @@ const snapshot = (content) => ({
   durableSeq: 12,
   schemaVersion: 5,
   extensions: [],
-  snapshotRevision: 1,
   content: { type: "doc", content },
 });
 const checkLocators = (prepared) => {
@@ -331,7 +330,6 @@ test("CSV and uploaded image text reaches the same Qdrant indexing path with a t
     options: index,
     source: source("csv", `名称,图片\n图示,"![图](${dataUrl})"`),
     version: { generationId: "gen_import", durableSeq: "9007199254740993" },
-    tenantId: "tenant_a",
     workspaceId: "space_a",
     documentTitle: "导入文档",
     indexVersion: "v_import",

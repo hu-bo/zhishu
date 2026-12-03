@@ -21,13 +21,7 @@ export async function previewTransfer(
   const [target] = await db
     .select({ workspaceId: catalogs.workspaceId })
     .from(catalogs)
-    .where(
-      and(
-        eq(catalogs.tenantId, principal.tenantId),
-        eq(catalogs.id, input.targetCatalogId),
-        catalogActionSql(principal, "write"),
-      ),
-    )
+    .where(and(eq(catalogs.id, input.targetCatalogId), catalogActionSql(principal, "write")))
     .limit(1);
   if (!target) throw new DomainError("NOT_FOUND", "目标目录不可编辑");
   const destination = await requireWorkspaceOrganizer(db, principal, target.workspaceId);
@@ -46,7 +40,6 @@ export async function previewTransfer(
       .from(documents)
       .where(
         and(
-          eq(documents.tenantId, principal.tenantId),
           eq(documents.id, input.resourceId),
           eq(documents.status, "active"),
           documentActionSql(principal, "move"),
@@ -60,17 +53,11 @@ export async function previewTransfer(
     const [source] = await db
       .select()
       .from(catalogs)
-      .where(
-        and(
-          eq(catalogs.tenantId, principal.tenantId),
-          eq(catalogs.id, input.resourceId),
-          catalogActionSql(principal, "move"),
-        ),
-      )
+      .where(and(eq(catalogs.id, input.resourceId), catalogActionSql(principal, "move")))
       .limit(1);
     if (!source) throw new DomainError("NOT_FOUND", "目录不存在或无移动权限");
     workspaceId = source.workspaceId;
-    const subtree = sql`with recursive subtree as (select id,0 as depth from catalogs where tenant_id=${principal.tenantId} and id=${input.resourceId} union all select c.id,s.depth+1 from catalogs c join subtree s on c.parent_id=s.id where c.tenant_id=${principal.tenantId} and s.depth<17)`;
+    const subtree = sql`with recursive subtree as (select id,0 as depth from catalogs where id=${input.resourceId} union all select c.id,s.depth+1 from catalogs c join subtree s on c.parent_id=s.id where s.depth<17)`;
     rows = (
       await db.execute<{
         id: string;
@@ -78,12 +65,12 @@ export async function previewTransfer(
         accessMode: string;
         exportable: boolean;
       }>(
-        sql`${subtree} select documents.id,documents.metadata_revision as "metadataRevision",documents.access_mode as "accessMode",${documentActionSql(principal, "export")} as exportable from documents where documents.tenant_id=${principal.tenantId} and documents.catalog_id in(select id from subtree) order by documents.id`,
+        sql`${subtree} select documents.id,documents.metadata_revision as "metadataRevision",documents.access_mode as "accessMode",${documentActionSql(principal, "export")} as exportable from documents where documents.catalog_id in(select id from subtree) order by documents.id`,
       )
     ).rows;
     tree = (
       await db.execute(
-        sql`${subtree} select c.id,c.parent_id,c.updated_at from catalogs c where c.tenant_id=${principal.tenantId} and c.id in(select id from subtree) order by c.id`,
+        sql`${subtree} select c.id,c.parent_id,c.updated_at from catalogs c where c.id in(select id from subtree) order by c.id`,
       )
     ).rows;
   }
@@ -93,21 +80,16 @@ export async function previewTransfer(
   const [sourceSpace] = await db
     .select({ revision: workspaces.authorizationRevision })
     .from(workspaces)
-    .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)));
+    .where(and(eq(workspaces.id, workspaceId)));
   const ids = rows.map((row) => row.id);
   const [grants] = await db
-    .select({ count: sql<number>`count(distinct ${resourceAcl.identityId})::int` })
+    .select({ count: sql<number>`count(distinct ${resourceAcl.userId})::int` })
     .from(resourceAcl)
-    .where(
-      and(
-        eq(resourceAcl.tenantId, principal.tenantId),
-        sql`${resourceAcl.documentId} = any(${sql.param(ids)}::text[])`,
-      ),
-    );
+    .where(and(sql`${resourceAcl.documentId} = any(${sql.param(ids)}::text[])`));
   const token = createHash("sha256")
     .update(
       JSON.stringify([
-        principal.identityId,
+        principal.userId,
         input,
         sourceSpace?.revision,
         destination.workspace.authorizationRevision,

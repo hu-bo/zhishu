@@ -7,7 +7,8 @@ export const TEXT_FORMATS_DOCUMENT_SCHEMA_VERSION = 4 as const;
 export const CALLOUT_DOCUMENT_SCHEMA_VERSION = 5 as const;
 export const MENTION_DOCUMENT_SCHEMA_VERSION = 6 as const;
 export const MATHEMATICS_DOCUMENT_SCHEMA_VERSION = 7 as const;
-export const CURRENT_DOCUMENT_SCHEMA_VERSION = MATHEMATICS_DOCUMENT_SCHEMA_VERSION;
+export const LOCAL_USER_DOCUMENT_SCHEMA_VERSION = 8 as const;
+export const CURRENT_DOCUMENT_SCHEMA_VERSION = LOCAL_USER_DOCUMENT_SCHEMA_VERSION;
 export const SUPPORTED_DOCUMENT_SCHEMA_VERSIONS = [
   LEGACY_DOCUMENT_SCHEMA_VERSION,
   TASK_LIST_DOCUMENT_SCHEMA_VERSION,
@@ -16,6 +17,7 @@ export const SUPPORTED_DOCUMENT_SCHEMA_VERSIONS = [
   CALLOUT_DOCUMENT_SCHEMA_VERSION,
   MENTION_DOCUMENT_SCHEMA_VERSION,
   MATHEMATICS_DOCUMENT_SCHEMA_VERSION,
+  LOCAL_USER_DOCUMENT_SCHEMA_VERSION,
 ] as const;
 
 export const MAX_LATEX_LENGTH = 4096;
@@ -124,7 +126,7 @@ export const MentionSchema = Type.Object(
     type: Type.Literal("mention"),
     attrs: Type.Object(
       {
-        identityId: Type.String({ minLength: 1, maxLength: 256, pattern: "^[A-Za-z0-9._:@-]+$" }),
+        userId: Type.Integer({ minimum: 1, maximum: 2147483647 }),
         label: Type.String({ minLength: 1, maxLength: 80, pattern: "\\S" }),
       },
       { additionalProperties: false },
@@ -472,8 +474,6 @@ const documentSnapshotProperties = {
   documentId: Type.String({ pattern: "^doc_[A-Za-z0-9_-]{1,64}$" }),
   schemaVersion: Type.Integer({ minimum: 1, default: 1 }),
   extensions: Type.Array(ExtensionRequirementSchema, { maxItems: 128, default: [] }),
-  // Legacy 0.1 inputs may carry this field; generationId/durableSeq identify new snapshots.
-  snapshotRevision: Type.Optional(Type.Integer({ minimum: 1 })),
   content: Type.Ref(DocumentContentSchema),
 };
 

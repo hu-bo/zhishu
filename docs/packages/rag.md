@@ -1,5 +1,7 @@
 # 知识索引与授权检索
 
+2026-12-03 起采用单公司模型：索引、payload 和检索范围不再含 `tenantId`，`document_indexes` 按文档唯一定位；point ID 由 document/indexVersion/ordinal 生成。用户键来自本地数字用户 ID，空间/文档范围与当前权限复核继续执行。下述早期租户设计记录不代表当前字段，接口以 `packages/rag/src` 为准。
+
 知书用 Embedding 和 Qdrant 检索当前获准的文档切片。统一助手的问答、调研和写作共享检索端口。包的独立用法见 [rag README](../../packages/rag/README.md)，助手入口见 [统一助手](../apps/ai-assistant-and-public-qa.md#当前入口)。
 
 ## 启用知识索引

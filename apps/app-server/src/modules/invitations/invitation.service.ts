@@ -33,29 +33,23 @@ export class InvitationService {
     const rows = await this.db
       .select()
       .from(workspaceInvitations)
-      .where(
-        and(
-          eq(workspaceInvitations.tenantId, principal.tenantId),
-          eq(workspaceInvitations.workspaceId, workspaceId),
-        ),
-      )
+      .where(and(eq(workspaceInvitations.workspaceId, workspaceId)))
       .orderBy(desc(workspaceInvitations.createdAt))
       .limit(100);
     return rows.map(present);
   }
   async create(principal: Principal, workspaceId: string, role: "editor" | "viewer") {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       await this.manage(tx, principal, workspaceId);
       const token = randomBytes(32).toString("base64url");
       const [row] = await tx
         .insert(workspaceInvitations)
         .values({
-          tenantId: principal.tenantId,
           workspaceId,
           role,
           tokenHash: digest(token),
-          createdBy: principal.identityId,
+          createdBy: principal.userId,
           expiresAt: new Date(Date.now() + 7 * 86400000),
         })
         .returning();
@@ -65,17 +59,13 @@ export class InvitationService {
   }
   async revoke(principal: Principal, workspaceId: string, id: string) {
     await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       await this.manage(tx, principal, workspaceId);
       const rows = await tx
         .update(workspaceInvitations)
         .set({ revokedAt: new Date() })
         .where(
-          and(
-            eq(workspaceInvitations.tenantId, principal.tenantId),
-            eq(workspaceInvitations.workspaceId, workspaceId),
-            eq(workspaceInvitations.id, id),
-          ),
+          and(eq(workspaceInvitations.workspaceId, workspaceId), eq(workspaceInvitations.id, id)),
         )
         .returning({ id: workspaceInvitations.id });
       if (!rows.length) throw new DomainError("NOT_FOUND", "邀请不存在");
@@ -85,76 +75,63 @@ export class InvitationService {
     const [row] = await this.db
       .select()
       .from(workspaceInvitations)
-      .where(
-        and(
-          eq(workspaceInvitations.tenantId, principal.tenantId),
-          eq(workspaceInvitations.tokenHash, digest(token)),
-        ),
-      )
+      .where(and(eq(workspaceInvitations.tokenHash, digest(token))))
       .limit(1);
     if (!row || row.revokedAt || row.expiresAt.getTime() <= Date.now())
       throw new DomainError("NOT_FOUND", "邀请链接已失效");
-    if (row.acceptedBy && row.acceptedBy !== principal.identityId)
+    if (row.acceptedBy && row.acceptedBy !== principal.userId)
       throw new DomainError("CONFLICT", "邀请链接已被使用");
     const { workspace } = await this.manage(
       this.db,
-      { ...principal, identityId: row.createdBy },
+      { ...principal, userId: row.createdBy },
       row.workspaceId,
     );
     return {
       workspaceId: workspace.id,
       workspaceName: workspace.name,
       role: row.role,
-      accepted: row.acceptedBy === principal.identityId,
+      accepted: row.acceptedBy === principal.userId,
     };
   }
   async accept(principal: Principal, token: string) {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const [row] = await tx
         .select()
         .from(workspaceInvitations)
-        .where(
-          and(
-            eq(workspaceInvitations.tenantId, principal.tenantId),
-            eq(workspaceInvitations.tokenHash, digest(token)),
-          ),
-        )
+        .where(and(eq(workspaceInvitations.tokenHash, digest(token))))
         .for("update")
         .limit(1);
       if (!row || row.revokedAt || row.expiresAt.getTime() <= Date.now())
         throw new DomainError("NOT_FOUND", "邀请链接已失效");
-      if (row.acceptedBy && row.acceptedBy !== principal.identityId)
+      if (row.acceptedBy && row.acceptedBy !== principal.userId)
         throw new DomainError("CONFLICT", "邀请链接已被使用");
       const { workspace } = await this.manage(
         tx,
-        { ...principal, identityId: row.createdBy },
+        { ...principal, userId: row.createdBy },
         row.workspaceId,
       );
       const memberFilter = and(
-        eq(resourceAcl.tenantId, principal.tenantId),
         eq(resourceAcl.workspaceId, row.workspaceId),
-        eq(resourceAcl.identityId, principal.identityId),
+        eq(resourceAcl.userId, principal.userId),
       );
       const [existing] = await tx.select().from(resourceAcl).where(memberFilter).limit(1);
       if (row.acceptedBy) {
-        if (!existing && workspace.ownerIdentityId !== principal.identityId)
+        if (!existing && workspace.ownerUserId !== principal.userId)
           throw new DomainError("CONFLICT", "此邀请已使用，请联系管理员重新邀请");
         return { workspaceId: row.workspaceId };
       }
-      if (!existing && workspace.ownerIdentityId !== principal.identityId) {
-        await assertWorkspaceMemberCapacity(tx, principal.tenantId, row.workspaceId);
+      if (!existing && workspace.ownerUserId !== principal.userId) {
+        await assertWorkspaceMemberCapacity(tx, row.workspaceId);
         await tx.insert(resourceAcl).values({
-          tenantId: principal.tenantId,
           workspaceId: row.workspaceId,
-          identityId: principal.identityId,
+          userId: principal.userId,
           createdBy: row.createdBy,
           role: row.role,
         });
         await insertNotifications(tx, [
           {
-            tenantId: principal.tenantId,
-            recipientId: principal.identityId,
+            recipientId: principal.userId,
             actorId: row.createdBy,
             type: "permission",
             eventKey: `invitation:${row.id}`,
@@ -162,9 +139,8 @@ export class InvitationService {
             message: "你已加入团队空间",
           },
           {
-            tenantId: principal.tenantId,
             recipientId: row.createdBy,
-            actorId: principal.identityId,
+            actorId: principal.userId,
             type: "permission",
             eventKey: `invitation-accepted:${row.id}`,
             workspaceId: row.workspaceId,
@@ -174,7 +150,7 @@ export class InvitationService {
       }
       await tx
         .update(workspaceInvitations)
-        .set({ acceptedAt: new Date(), acceptedBy: principal.identityId })
+        .set({ acceptedAt: new Date(), acceptedBy: principal.userId })
         .where(eq(workspaceInvitations.id, row.id));
       return { workspaceId: row.workspaceId };
     });

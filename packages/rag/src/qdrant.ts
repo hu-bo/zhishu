@@ -16,12 +16,11 @@ import {
 import type { RagDocumentSource, DocumentParseOptions, UploadedImage } from "./inputs.js";
 
 export function deterministicPointId(
-  tenantId: string,
   documentId: string,
   indexVersion: string,
   ordinal: number,
 ): string {
-  const hash = digest([tenantId, documentId, indexVersion, ordinal]);
+  const hash = digest([documentId, indexVersion, ordinal]);
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 export function validateVectors(vectors: number[][], count: number, dimensions: number): void {
@@ -52,7 +51,6 @@ export async function initializeCollection(
   )
     throw new Error("INCOMPATIBLE_COLLECTION");
   for (const key of [
-    "tenantId",
     "workspaceId",
     "documentId",
     "indexVersion",
@@ -76,7 +74,7 @@ export async function writeDocumentIndex(
     embeddings: Embeddings;
     options: IndexOptions;
     parsing?: DocumentParseOptions;
-    tenantId: string;
+
     workspaceId: string;
     documentTitle: string;
     indexVersion: string;
@@ -100,7 +98,6 @@ export async function writeDocumentIndex(
 }> {
   const { client, options, signal } = input;
   if (
-    !input.tenantId ||
     !input.workspaceId ||
     !input.indexVersion ||
     !input.documentTitle.trim() ||
@@ -134,7 +131,7 @@ export async function writeDocumentIndex(
       wait: true,
       update_mode: "insert_only",
       points: batch.map((chunk, index) => ({
-        id: deterministicPointId(input.tenantId, documentId, input.indexVersion, offset + index),
+        id: deterministicPointId(documentId, input.indexVersion, offset + index),
         vector: vectors[index]!,
         payload: {
           content: chunk.text,
@@ -145,7 +142,6 @@ export async function writeDocumentIndex(
             evidenceId: chunk.evidenceId,
             headingPath: chunk.headingPath,
             documentTitle: input.documentTitle,
-            tenantId: input.tenantId,
             workspaceId: input.workspaceId,
             documentId,
             indexVersion: input.indexVersion,
@@ -168,7 +164,7 @@ export async function writeDocumentIndex(
     signal.throwIfAborted();
     const batch = chunks.slice(offset, offset + batchSize);
     const ids = batch.map((_chunk, index) =>
-      deterministicPointId(input.tenantId, documentId, input.indexVersion, offset + index),
+      deterministicPointId(documentId, input.indexVersion, offset + index),
     );
     const points = await client.retrieve(options.collectionName, {
       ids,
@@ -182,7 +178,6 @@ export async function writeDocumentIndex(
       if (
         !m ||
         point?.payload?.content !== chunk.text ||
-        m.tenantId !== input.tenantId ||
         m.workspaceId !== input.workspaceId ||
         m.documentId !== documentId ||
         m.indexVersion !== input.indexVersion ||

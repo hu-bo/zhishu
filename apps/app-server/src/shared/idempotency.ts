@@ -8,19 +8,18 @@ import { stableJsonStringify } from "./stable-json.js";
 
 type ReceiptScope = Pick<
   typeof apiIdempotencyRecords.$inferInsert,
-  "tenantId" | "subjectId" | "operationId" | "keyHash" | "requestHash"
+  "subjectId" | "operationId" | "keyHash" | "requestHash"
 >;
 
 export function idempotencyScope(
-  principal: { tenantId: string; identityId: string },
+  principal: { userId: number },
   operationId: string,
   key: string | undefined,
   input: unknown,
 ): ReceiptScope | null {
   return key
     ? {
-        tenantId: principal.tenantId,
-        subjectId: principal.identityId,
+        subjectId: principal.userId,
         operationId,
         keyHash: createHash("sha256").update(key).digest("hex"),
         requestHash: createHash("sha256").update(stableJsonStringify(input)).digest("hex"),
@@ -28,7 +27,7 @@ export function idempotencyScope(
     : null;
 }
 
-/** Call under the operation's transaction lock; receipts are scoped to tenant, actor and operation. */
+/** Call under the operation's transaction lock; receipts are scoped to actor and operation. */
 export async function loadIdempotencyReplay<T>(
   tx: Pick<Database, "select">,
   scope: ReceiptScope | null,
@@ -40,7 +39,6 @@ export async function loadIdempotencyReplay<T>(
     .from(apiIdempotencyRecords)
     .where(
       and(
-        eq(apiIdempotencyRecords.tenantId, scope.tenantId),
         eq(apiIdempotencyRecords.subjectId, scope.subjectId),
         eq(apiIdempotencyRecords.operationId, scope.operationId),
         eq(apiIdempotencyRecords.keyHash, scope.keyHash),

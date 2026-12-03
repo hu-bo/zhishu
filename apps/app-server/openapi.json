@@ -346,15 +346,14 @@
                           "additionalProperties": false,
                           "type": "object",
                           "required": [
-                            "identityId",
+                            "userId",
                             "label"
                           ],
                           "properties": {
-                            "identityId": {
-                              "minLength": 1,
-                              "maxLength": 256,
-                              "pattern": "^[A-Za-z0-9._:@-]+$",
-                              "type": "string"
+                            "userId": {
+                              "minimum": 1,
+                              "maximum": 2147483647,
+                              "type": "integer"
                             },
                             "label": {
                               "minLength": 1,
@@ -944,15 +943,14 @@
                           "additionalProperties": false,
                           "type": "object",
                           "required": [
-                            "identityId",
+                            "userId",
                             "label"
                           ],
                           "properties": {
-                            "identityId": {
-                              "minLength": 1,
-                              "maxLength": 256,
-                              "pattern": "^[A-Za-z0-9._:@-]+$",
-                              "type": "string"
+                            "userId": {
+                              "minimum": 1,
+                              "maximum": 2147483647,
+                              "type": "integer"
                             },
                             "label": {
                               "minLength": 1,
@@ -1901,15 +1899,14 @@
                                     "additionalProperties": false,
                                     "type": "object",
                                     "required": [
-                                      "identityId",
+                                      "userId",
                                       "label"
                                     ],
                                     "properties": {
-                                      "identityId": {
-                                        "minLength": 1,
-                                        "maxLength": 256,
-                                        "pattern": "^[A-Za-z0-9._:@-]+$",
-                                        "type": "string"
+                                      "userId": {
+                                        "minimum": 1,
+                                        "maximum": 2147483647,
+                                        "type": "integer"
                                       },
                                       "label": {
                                         "minLength": 1,
@@ -2427,15 +2424,14 @@
                           "additionalProperties": false,
                           "type": "object",
                           "required": [
-                            "identityId",
+                            "userId",
                             "label"
                           ],
                           "properties": {
-                            "identityId": {
-                              "minLength": 1,
-                              "maxLength": 256,
-                              "pattern": "^[A-Za-z0-9._:@-]+$",
-                              "type": "string"
+                            "userId": {
+                              "minimum": 1,
+                              "maximum": 2147483647,
+                              "type": "integer"
                             },
                             "label": {
                               "minLength": 1,
@@ -3159,15 +3155,14 @@
                                 "additionalProperties": false,
                                 "type": "object",
                                 "required": [
-                                  "identityId",
+                                  "userId",
                                   "label"
                                 ],
                                 "properties": {
-                                  "identityId": {
-                                    "minLength": 1,
-                                    "maxLength": 256,
-                                    "pattern": "^[A-Za-z0-9._:@-]+$",
-                                    "type": "string"
+                                  "userId": {
+                                    "minimum": 1,
+                                    "maximum": 2147483647,
+                                    "type": "integer"
                                   },
                                   "label": {
                                     "minLength": 1,
@@ -3841,15 +3836,14 @@
                             "additionalProperties": false,
                             "type": "object",
                             "required": [
-                              "identityId",
+                              "userId",
                               "label"
                             ],
                             "properties": {
-                              "identityId": {
-                                "minLength": 1,
-                                "maxLength": 256,
-                                "pattern": "^[A-Za-z0-9._:@-]+$",
-                                "type": "string"
+                              "userId": {
+                                "minimum": 1,
+                                "maximum": 2147483647,
+                                "type": "integer"
                               },
                               "label": {
                                 "minLength": 1,
@@ -4451,15 +4445,14 @@
                             "additionalProperties": false,
                             "type": "object",
                             "required": [
-                              "identityId",
+                              "userId",
                               "label"
                             ],
                             "properties": {
-                              "identityId": {
-                                "minLength": 1,
-                                "maxLength": 256,
-                                "pattern": "^[A-Za-z0-9._:@-]+$",
-                                "type": "string"
+                              "userId": {
+                                "minimum": 1,
+                                "maximum": 2147483647,
+                                "type": "integer"
                               },
                               "label": {
                                 "minLength": 1,
@@ -4725,10 +4718,6 @@
                   }
                 }
               },
-              "snapshotRevision": {
-                "minimum": 1,
-                "type": "integer"
-              },
               "content": {
                 "$ref": "#/components/schemas/DocumentContent"
               }
@@ -4782,10 +4771,6 @@
                     }
                   }
                 }
-              },
-              "snapshotRevision": {
-                "minimum": 1,
-                "type": "integer"
               },
               "content": {
                 "$ref": "#/components/schemas/DocumentContent"
@@ -5428,8 +5413,11 @@
                   "items": {
                     "type": "object",
                     "properties": {
-                      "identityId": {
-                        "type": "string"
+                      "userId": {
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647
                       },
                       "displayName": {
                         "type": "string"
@@ -5439,7 +5427,7 @@
                       }
                     },
                     "required": [
-                      "identityId",
+                      "userId",
                       "displayName",
                       "email"
                     ],
@@ -5490,7 +5478,7 @@
                   {
                     "type": "object",
                     "properties": {
-                      "userId": {
+                      "identityId": {
                         "type": "string"
                       }
                     },
@@ -5527,12 +5515,9 @@
                       "type": "object",
                       "properties": {
                         "identityId": {
-                          "type": "string"
-                        },
-                        "tenantId": {
                           "type": "string",
                           "minLength": 1,
-                          "maxLength": 128
+                          "maxLength": 256
                         },
                         "username": {
                           "type": "string"
@@ -5562,16 +5547,22 @@
                         },
                         "active": {
                           "type": "boolean"
+                        },
+                        "userId": {
+                          "type": "integer",
+                          "exclusiveMinimum": true,
+                          "minimum": 0,
+                          "maximum": 2147483647
                         }
                       },
                       "required": [
                         "identityId",
-                        "tenantId",
                         "username",
                         "displayName",
                         "email",
                         "globalRoles",
-                        "active"
+                        "active",
+                        "userId"
                       ],
                       "additionalProperties": false
                     }
@@ -5583,6 +5574,16 @@
                     "user"
                   ],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -5684,12 +5685,9 @@
                   "type": "object",
                   "properties": {
                     "identityId": {
-                      "type": "string"
-                    },
-                    "tenantId": {
                       "type": "string",
                       "minLength": 1,
-                      "maxLength": 128
+                      "maxLength": 256
                     },
                     "username": {
                       "type": "string"
@@ -5719,16 +5717,22 @@
                     },
                     "active": {
                       "type": "boolean"
+                    },
+                    "userId": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     }
                   },
                   "required": [
                     "identityId",
-                    "tenantId",
                     "username",
                     "displayName",
                     "email",
                     "globalRoles",
-                    "active"
+                    "active",
+                    "userId"
                   ],
                   "additionalProperties": false
                 }
@@ -5921,9 +5925,6 @@
                           "id": {
                             "type": "number"
                           },
-                          "tenantId": {
-                            "type": "string"
-                          },
                           "workspaceId": {
                             "type": "string"
                           },
@@ -5932,7 +5933,10 @@
                             "nullable": true
                           },
                           "actorId": {
-                            "type": "string",
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0,
+                            "maximum": 2147483647,
                             "nullable": true
                           },
                           "operation": {
@@ -5955,7 +5959,6 @@
                         },
                         "required": [
                           "id",
-                          "tenantId",
                           "workspaceId",
                           "documentId",
                           "actorId",
@@ -6138,10 +6141,11 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "identityId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256
+                  "userId": {
+                    "type": "integer",
+                    "exclusiveMinimum": true,
+                    "minimum": 0,
+                    "maximum": 2147483647
                   },
                   "revision": {
                     "type": "integer",
@@ -6150,7 +6154,7 @@
                   }
                 },
                 "required": [
-                  "identityId",
+                  "userId",
                   "revision"
                 ],
                 "additionalProperties": false
@@ -6182,12 +6186,15 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "ownerIdentityId": {
-                      "type": "string"
+                    "ownerUserId": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     }
                   },
                   "required": [
-                    "ownerIdentityId"
+                    "ownerUserId"
                   ],
                   "additionalProperties": false
                 }
@@ -6409,7 +6416,10 @@
                             "nullable": true
                           },
                           "createdBy": {
-                            "type": "string"
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0,
+                            "maximum": 2147483647
                           },
                           "kind": {
                             "type": "string",
@@ -8373,11 +8383,17 @@
                         ]
                       },
                       "personalOwnerId": {
-                        "type": "string",
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647,
                         "nullable": true
                       },
-                      "ownerIdentityId": {
-                        "type": "string",
+                      "ownerUserId": {
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647,
                         "nullable": true
                       },
                       "authorizationRevision": {
@@ -8396,7 +8412,10 @@
                         "type": "string"
                       },
                       "createdBy": {
-                        "type": "string"
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647
                       },
                       "rootCatalogId": {
                         "type": "string",
@@ -8435,7 +8454,7 @@
                       "name",
                       "kind",
                       "personalOwnerId",
-                      "ownerIdentityId",
+                      "ownerUserId",
                       "authorizationRevision",
                       "offlineCacheAllowed",
                       "icon",
@@ -8592,11 +8611,17 @@
                       ]
                     },
                     "personalOwnerId": {
-                      "type": "string",
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647,
                       "nullable": true
                     },
-                    "ownerIdentityId": {
-                      "type": "string",
+                    "ownerUserId": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647,
                       "nullable": true
                     },
                     "authorizationRevision": {
@@ -8615,7 +8640,10 @@
                       "type": "string"
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "rootCatalogId": {
                       "type": "string",
@@ -8654,7 +8682,7 @@
                     "name",
                     "kind",
                     "personalOwnerId",
-                    "ownerIdentityId",
+                    "ownerUserId",
                     "authorizationRevision",
                     "offlineCacheAllowed",
                     "icon",
@@ -8803,11 +8831,17 @@
                       ]
                     },
                     "personalOwnerId": {
-                      "type": "string",
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647,
                       "nullable": true
                     },
-                    "ownerIdentityId": {
-                      "type": "string",
+                    "ownerUserId": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647,
                       "nullable": true
                     },
                     "authorizationRevision": {
@@ -8826,7 +8860,10 @@
                       "type": "string"
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "rootCatalogId": {
                       "type": "string",
@@ -8865,7 +8902,7 @@
                     "name",
                     "kind",
                     "personalOwnerId",
-                    "ownerIdentityId",
+                    "ownerUserId",
                     "authorizationRevision",
                     "offlineCacheAllowed",
                     "icon",
@@ -8969,8 +9006,11 @@
                   "items": {
                     "type": "object",
                     "properties": {
-                      "identityId": {
-                        "type": "string"
+                      "userId": {
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647
                       },
                       "displayName": {
                         "type": "string"
@@ -8993,7 +9033,7 @@
                       }
                     },
                     "required": [
-                      "identityId",
+                      "userId",
                       "displayName",
                       "email",
                       "role",
@@ -9058,7 +9098,7 @@
         }
       }
     },
-    "/api/knowledge/workspaces/{workspaceId}/members/{identityId}": {
+    "/api/knowledge/workspaces/{workspaceId}/members/{userId}": {
       "put": {
         "operationId": "setWorkspaceMember",
         "tags": [
@@ -9106,12 +9146,13 @@
           },
           {
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "type": "integer",
+              "exclusiveMinimum": true,
+              "minimum": 0,
+              "maximum": 2147483647
             },
             "in": "path",
-            "name": "identityId",
+            "name": "userId",
             "required": true
           }
         ],
@@ -9128,8 +9169,11 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "identityId": {
-                      "type": "string"
+                    "userId": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "displayName": {
                       "type": "string"
@@ -9152,7 +9196,7 @@
                     }
                   },
                   "required": [
-                    "identityId",
+                    "userId",
                     "displayName",
                     "email",
                     "role",
@@ -9232,12 +9276,13 @@
           },
           {
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "type": "integer",
+              "exclusiveMinimum": true,
+              "minimum": 0,
+              "maximum": 2147483647
             },
             "in": "path",
-            "name": "identityId",
+            "name": "userId",
             "required": true
           }
         ],
@@ -9649,7 +9694,10 @@
                             "format": "date-time"
                           },
                           "createdBy": {
-                            "type": "string"
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0,
+                            "maximum": 2147483647
                           },
                           "metadataRevision": {
                             "type": "integer",
@@ -11083,9 +11131,6 @@
                               "type": "string",
                               "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                             },
-                            "tenantId": {
-                              "type": "string"
-                            },
                             "title": {
                               "type": "string"
                             },
@@ -11136,7 +11181,10 @@
                               "maxItems": 12
                             },
                             "createdBy": {
-                              "type": "string"
+                              "type": "integer",
+                              "exclusiveMinimum": true,
+                              "minimum": 0,
+                              "maximum": 2147483647
                             },
                             "generationId": {
                               "type": "string",
@@ -11223,7 +11271,6 @@
                           },
                           "required": [
                             "id",
-                            "tenantId",
                             "title",
                             "workspaceId",
                             "catalogId",
@@ -11562,9 +11609,6 @@
                             "type": "string",
                             "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                           },
-                          "tenantId": {
-                            "type": "string"
-                          },
                           "title": {
                             "type": "string"
                           },
@@ -11615,7 +11659,10 @@
                             "maxItems": 12
                           },
                           "createdBy": {
-                            "type": "string"
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0,
+                            "maximum": 2147483647
                           },
                           "generationId": {
                             "type": "string",
@@ -11716,7 +11763,6 @@
                         },
                         "required": [
                           "id",
-                          "tenantId",
                           "title",
                           "workspaceId",
                           "catalogId",
@@ -11847,9 +11893,6 @@
                       "type": "string",
                       "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                     },
-                    "tenantId": {
-                      "type": "string"
-                    },
                     "title": {
                       "type": "string"
                     },
@@ -11900,7 +11943,10 @@
                       "maxItems": 12
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "generationId": {
                       "type": "string",
@@ -11987,7 +12033,6 @@
                   },
                   "required": [
                     "id",
-                    "tenantId",
                     "title",
                     "workspaceId",
                     "catalogId",
@@ -12103,9 +12148,6 @@
                       "type": "string",
                       "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                     },
-                    "tenantId": {
-                      "type": "string"
-                    },
                     "title": {
                       "type": "string"
                     },
@@ -12156,7 +12198,10 @@
                       "maxItems": 12
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "generationId": {
                       "type": "string",
@@ -12243,7 +12288,6 @@
                   },
                   "required": [
                     "id",
-                    "tenantId",
                     "title",
                     "workspaceId",
                     "catalogId",
@@ -12399,9 +12443,6 @@
                       "type": "string",
                       "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                     },
-                    "tenantId": {
-                      "type": "string"
-                    },
                     "title": {
                       "type": "string"
                     },
@@ -12452,7 +12493,10 @@
                       "maxItems": 12
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "generationId": {
                       "type": "string",
@@ -12539,7 +12583,6 @@
                   },
                   "required": [
                     "id",
-                    "tenantId",
                     "title",
                     "workspaceId",
                     "catalogId",
@@ -12980,11 +13023,11 @@
                       "documentId": {
                         "type": "string"
                       },
-                      "identityId": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256,
-                        "pattern": "^[A-Za-z0-9._:@-]+$"
+                      "userId": {
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647
                       },
                       "actions": {
                         "type": "array",
@@ -13023,7 +13066,7 @@
                     },
                     "required": [
                       "documentId",
-                      "identityId",
+                      "userId",
                       "actions"
                     ],
                     "additionalProperties": false
@@ -13114,10 +13157,10 @@
                         "minimum": 0
                       },
                       "createdBy": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256,
-                        "pattern": "^[A-Za-z0-9._:@-]+$"
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647
                       },
                       "createdAt": {
                         "type": "string",
@@ -13260,10 +13303,10 @@
                       "minimum": 0
                     },
                     "createdBy": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 256,
-                      "pattern": "^[A-Za-z0-9._:@-]+$"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "createdAt": {
                       "type": "string",
@@ -13394,10 +13437,10 @@
                       "minimum": 0
                     },
                     "createdBy": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 256,
-                      "pattern": "^[A-Za-z0-9._:@-]+$"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "createdAt": {
                       "type": "string",
@@ -13625,9 +13668,6 @@
                       "type": "string",
                       "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                     },
-                    "tenantId": {
-                      "type": "string"
-                    },
                     "title": {
                       "type": "string"
                     },
@@ -13678,7 +13718,10 @@
                       "maxItems": 12
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "generationId": {
                       "type": "string",
@@ -13765,7 +13808,6 @@
                   },
                   "required": [
                     "id",
-                    "tenantId",
                     "title",
                     "workspaceId",
                     "catalogId",
@@ -13901,9 +13943,6 @@
                       "type": "string",
                       "pattern": "^doc_[A-Za-z0-9_-]{1,64}$"
                     },
-                    "tenantId": {
-                      "type": "string"
-                    },
                     "title": {
                       "type": "string"
                     },
@@ -13954,7 +13993,10 @@
                       "maxItems": 12
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "generationId": {
                       "type": "string",
@@ -14041,7 +14083,6 @@
                   },
                   "required": [
                     "id",
-                    "tenantId",
                     "title",
                     "workspaceId",
                     "catalogId",
@@ -14479,7 +14520,7 @@
         }
       }
     },
-    "/api/documents/{documentId}/acl/{identityId}": {
+    "/api/documents/{documentId}/acl/{userId}": {
       "put": {
         "operationId": "setDocumentAcl",
         "tags": [
@@ -14552,13 +14593,13 @@
           },
           {
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "pattern": "^[A-Za-z0-9._:@-]+$"
+              "type": "integer",
+              "exclusiveMinimum": true,
+              "minimum": 0,
+              "maximum": 2147483647
             },
             "in": "path",
-            "name": "identityId",
+            "name": "userId",
             "required": true
           },
           {
@@ -14589,11 +14630,11 @@
                     "documentId": {
                       "type": "string"
                     },
-                    "identityId": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 256,
-                      "pattern": "^[A-Za-z0-9._:@-]+$"
+                    "userId": {
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "actions": {
                       "type": "array",
@@ -14632,7 +14673,7 @@
                   },
                   "required": [
                     "documentId",
-                    "identityId",
+                    "userId",
                     "actions"
                   ],
                   "additionalProperties": false
@@ -14699,13 +14740,13 @@
           },
           {
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "pattern": "^[A-Za-z0-9._:@-]+$"
+              "type": "integer",
+              "exclusiveMinimum": true,
+              "minimum": 0,
+              "maximum": 2147483647
             },
             "in": "path",
-            "name": "identityId",
+            "name": "userId",
             "required": true
           },
           {
@@ -14789,7 +14830,7 @@
                     "type": "integer",
                     "exclusiveMinimum": true,
                     "minimum": 0,
-                    "default": 7
+                    "default": 8
                   },
                   "extensions": {
                     "type": "array",
@@ -15190,7 +15231,10 @@
                             "format": "uuid"
                           },
                           "authorId": {
-                            "type": "string"
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0,
+                            "maximum": 2147483647
                           },
                           "authorName": {
                             "type": "string"
@@ -15201,7 +15245,10 @@
                           "mentionIds": {
                             "type": "array",
                             "items": {
-                              "type": "string"
+                              "type": "integer",
+                              "exclusiveMinimum": true,
+                              "minimum": 0,
+                              "maximum": 2147483647
                             }
                           },
                           "createdAt": {
@@ -15307,9 +15354,10 @@
                   "mentionIds": {
                     "type": "array",
                     "items": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 256
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "maxItems": 10,
                     "default": []
@@ -15590,7 +15638,10 @@
                       "nullable": true
                     },
                     "createdBy": {
-                      "type": "string"
+                      "type": "integer",
+                      "exclusiveMinimum": true,
+                      "minimum": 0,
+                      "maximum": 2147483647
                     },
                     "joinCount": {
                       "type": "integer",
@@ -15722,7 +15773,10 @@
                         "nullable": true
                       },
                       "createdBy": {
-                        "type": "string"
+                        "type": "integer",
+                        "exclusiveMinimum": true,
+                        "minimum": 0,
+                        "maximum": 2147483647
                       },
                       "joinCount": {
                         "type": "integer",
@@ -20953,7 +21007,10 @@
                             "type": "string"
                           },
                           "grantedBy": {
-                            "type": "string"
+                            "type": "integer",
+                            "exclusiveMinimum": true,
+                            "minimum": 0,
+                            "maximum": 2147483647
                           }
                         },
                         "required": [

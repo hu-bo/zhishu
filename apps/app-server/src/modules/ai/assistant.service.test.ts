@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { initializeTestSchema } from "../../../database/test-schema.js";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -8,7 +8,6 @@ import type { Database } from "../../../database/index.js";
 import * as schema from "../../../database/schema/index.js";
 import {
   documents,
-  identityProfiles,
   resourceAcl,
   workspaces,
   catalogs,
@@ -22,6 +21,7 @@ import { AiService } from "./ai.service.js";
 import { ConversationEventBus } from "./event-stream.js";
 import { AssistantService, type AssistantAudience } from "./assistant.service.js";
 import type { AppConfig } from "../../config.js";
+import { rememberIdentities } from "../identity/identity-directory.js";
 import type { Principal } from "../identity/identity.types.js";
 import type { CollaborationOwner } from "../collaboration/owner.js";
 import { AiImages } from "./images.js";
@@ -33,7 +33,7 @@ import { AiImages } from "./images.js";
  */
 
 const principal: Principal = {
-  tenantId: "t1",
+  userId: 0,
   identityId: "id1",
   username: "id1",
   displayName: "作者",
@@ -45,32 +45,23 @@ const internal: AssistantAudience = { kind: "internal", principal };
 
 async function setup(overrides: { owner?: CollaborationOwner } = {}) {
   const pg = new PGlite();
-  const journal = JSON.parse(await readFile("database/migrations/meta/_journal.json", "utf8")) as {
-    entries: { tag: string }[];
-  };
-  for (const { tag } of journal.entries)
-    await pg.exec(await readFile(`database/migrations/${tag}.sql`, "utf8"));
+  await initializeTestSchema((statement) => pg.exec(statement));
   const db = drizzle(pg, { schema }) as unknown as Database;
-  await db.insert(identityProfiles).values({
-    tenantId: "t1",
-    identityId: "id1",
-    displayName: "作者",
-    email: "a@example.test",
-  });
+  const [resolved] = await rememberIdentities(db, [principal]);
+  assert.ok(resolved);
+  Object.assign(principal, resolved);
   await db.insert(workspaces).values({
-    tenantId: "t1",
     id: "ws_personal",
     name: "个人空间",
     kind: "personal",
-    createdBy: "id1",
+    createdBy: principal.userId,
   });
   await db.insert(catalogs).values({
-    tenantId: "t1",
     id: "cat_personal",
     workspaceId: "ws_personal",
     name: "根目录",
     position: 0,
-    createdBy: "id1",
+    createdBy: principal.userId,
   });
   const store = new AiService(db);
   const bus = new ConversationEventBus();
@@ -120,7 +111,7 @@ test("one conversation admits chat runs with server-computed plugins and intent 
       expectedContextRevision: conversation.contextRevision,
       intentHint: "qa",
     });
-    const run = await store.readRun("t1", accepted.runId);
+    const run = await store.readRun(accepted.runId);
     assert.equal(run?.context.command, "chat");
     assert.equal(run?.context.intentHint, "qa");
     assert.ok(run?.context.plugins.includes("rag"));
@@ -133,7 +124,7 @@ test("one conversation admits chat runs with server-computed plugins and intent 
       expectedContextRevision: conversation.contextRevision,
       intentHint: "writing",
     });
-    const writingRun = await store.readRun("t1", writing.runId);
+    const writingRun = await store.readRun(writing.runId);
     assert.equal(writingRun?.conversationId, conversation.id);
     assert.equal(writingRun?.context.intentHint, "writing");
   } finally {
@@ -146,7 +137,6 @@ test("public audiences are limited to scope/rag and cannot request writing plugi
   try {
     const site: AssistantAudience = {
       kind: "site",
-      tenantId: "t1",
       siteId: "site1",
       visitorId: "v1",
       approved: [],
@@ -171,7 +161,7 @@ test("create-draft is idempotent, guarded while in flight, and refuses uneditabl
     const first = await assistant.createDraft(principal, conversation.id, body);
     assert.equal(first.status, "accepted");
     assert.ok(first.runId);
-    const run = await store.readRun("t1", first.runId!);
+    const run = await store.readRun(first.runId!);
     assert.equal(run?.context.command, "create-draft");
     assert.equal(run?.context.draft?.workspaceId, "ws_personal");
     // Same key replays the same run.
@@ -206,19 +196,17 @@ test("binding a target advances the revision and later create-draft requests reu
     const conversation = await assistant.createConversation(internal, {});
     await db.insert(documents).values({
       id: "doc_bound",
-      tenantId: "t1",
       title: "已绑定文档",
-      createdBy: "id1",
+      createdBy: principal.userId,
       accessMode: "personal",
       workspaceId: "ws_personal",
       catalogId: "cat_personal",
     });
     await db.insert(resourceAcl).values({
-      tenantId: "t1",
       documentId: "doc_bound",
-      identityId: "id1",
+      userId: principal.userId,
       role: "admin",
-      createdBy: "id1",
+      createdBy: principal.userId,
     });
     const bound = await assistant.bindTarget(principal, conversation.id, {
       targetDocumentId: "doc_bound",
@@ -245,9 +233,8 @@ test("changing scope rejects submissions that still use the previous revision", 
   try {
     await db.insert(documents).values({
       id: "doc_target",
-      tenantId: "t1",
       title: "目标文档",
-      createdBy: "id1",
+      createdBy: principal.userId,
       accessMode: "personal",
       workspaceId: "ws_personal",
       catalogId: "cat_personal",
@@ -281,18 +268,16 @@ test("public projection drops answers whose evidence ledger is no longer approve
   const { pg, db, assistant } = await setup();
   try {
     await db.insert(qaSites).values({
-      tenantId: "t1",
       id: "site1",
       ownerWorkspaceId: "ws_personal",
       slug: "rev-site",
       name: "撤权站点",
       status: "active",
-      createdBy: "id1",
+      createdBy: principal.userId,
     });
     const site = (approved: { documentId: string; workspaceId: string; publicLabel: string }[]) =>
       ({
         kind: "site",
-        tenantId: "t1",
         siteId: "site1",
         visitorId: "v1",
         approved,
@@ -326,7 +311,6 @@ test("public projection drops answers whose evidence ledger is no longer approve
     };
     await db.insert(aiRuns).values({
       id: "run_rev",
-      tenantId: "t1",
       conversationId: conversation.id,
       idempotencyKey: "ik",
       inputHash: `sha256:${"a".repeat(64)}`,
@@ -351,7 +335,6 @@ test("public projection drops answers whose evidence ledger is no longer approve
     });
     await db.insert(aiArtifacts).values({
       id: "art_rev",
-      tenantId: "t1",
       conversationId: conversation.id,
       runId: "run_rev",
       producerCallId: "step:retrieve:1",
@@ -364,7 +347,6 @@ test("public projection drops answers whose evidence ledger is no longer approve
     });
     await db.insert(aiMessages).values({
       id: "msg_rev",
-      tenantId: "t1",
       conversationId: conversation.id,
       runId: "run_rev",
       role: "assistant",
@@ -492,23 +474,20 @@ test("proposal review is incremental: per-block decisions keep the proposal open
     const conversation = await assistant.createConversation(internal, {});
     await db.insert(documents).values({
       id: "doc_review",
-      tenantId: "t1",
       title: "审阅目标",
-      createdBy: "id1",
+      createdBy: principal.userId,
       accessMode: "personal",
       workspaceId: "ws_personal",
       catalogId: "cat_personal",
     });
     await db.insert(resourceAcl).values({
-      tenantId: "t1",
       documentId: "doc_review",
-      identityId: "id1",
+      userId: principal.userId,
       role: "admin",
-      createdBy: "id1",
+      createdBy: principal.userId,
     });
     await db.insert(aiRuns).values({
       id: "run_review",
-      tenantId: "t1",
       conversationId: conversation.id,
       idempotencyKey: "ik-review",
       inputHash: `sha256:${"b".repeat(64)}`,
@@ -534,7 +513,6 @@ test("proposal review is incremental: per-block decisions keep the proposal open
     for (const id of ["art_review", "art_all"])
       await db.insert(aiArtifacts).values({
         id,
-        tenantId: "t1",
         conversationId: conversation.id,
         runId: "run_review",
         producerCallId: `tool:${id}`,

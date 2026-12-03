@@ -74,11 +74,10 @@ export type TaskListContentItem = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -217,11 +216,10 @@ export type TableCellContentItemContentItem = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -366,11 +364,10 @@ export type TableHeaderContentItemContentItem = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -532,11 +529,10 @@ export type DocumentBlock = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -670,11 +666,10 @@ export type DocumentBlock = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -926,11 +921,10 @@ export type DocumentBlock = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -1045,11 +1039,10 @@ export type DocumentBlock = {
   type: 'mention';
   attrs: {
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 1
+     * @maximum 2147483647
      */
-  identityId: string;
+  userId: number;
   /**
      * @minLength 1
      * @maxLength 80
@@ -1195,8 +1188,6 @@ export type DocumentSnapshot = {
   version: string;
   required: boolean;
 }[];
-  /** @minimum 1 */
-  snapshotRevision?: number;
   content: DocumentContent;
 } | {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
@@ -1211,8 +1202,6 @@ export type DocumentSnapshot = {
   version: string;
   required: boolean;
 }[];
-  /** @minimum 1 */
-  snapshotRevision?: number;
   content: DocumentContent;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
@@ -1469,13 +1458,18 @@ documentId?: string;
 };
 
 export type SearchIdentityDirectory200Item = {
-  identityId: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  userId: number;
   displayName: string;
   email: string;
 };
 
 export type MockLoginBody = unknown | {
-  userId?: string;
+  identityId?: string;
 } | null;
 
 export type MockLogin200TokenType = typeof MockLogin200TokenType[keyof typeof MockLogin200TokenType];
@@ -1486,17 +1480,22 @@ export const MockLogin200TokenType = {
 } as const;
 
 export type MockLogin200User = {
-  identityId: string;
   /**
      * @minLength 1
-     * @maxLength 128
+     * @maxLength 256
      */
-  tenantId: string;
+  identityId: string;
   username: string;
   displayName: string;
   email: string | '';
   globalRoles: string[];
   active: boolean;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  userId: number;
 };
 
 export type MockLogin200 = {
@@ -1528,17 +1527,22 @@ export type ListMockUsers200 = {
 };
 
 export type GetCurrentUser200 = {
-  identityId: string;
   /**
      * @minLength 1
-     * @maxLength 128
+     * @maxLength 256
      */
-  tenantId: string;
+  identityId: string;
   username: string;
   displayName: string;
   email: string | '';
   globalRoles: string[];
   active: boolean;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  userId: number;
 };
 
 export type MockLogout204 = typeof MockLogout204[keyof typeof MockLogout204] | null;
@@ -1575,10 +1579,14 @@ export type GetWorkspaceAuthorizationAudit200ItemsItemAfter = {[key: string]: un
 
 export type GetWorkspaceAuthorizationAudit200ItemsItem = {
   id: number;
-  tenantId: string;
   workspaceId: string;
   documentId: string | null;
-  actorId: string | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  actorId: number | null;
   operation: string;
   before: GetWorkspaceAuthorizationAudit200ItemsItemBefore;
   after: GetWorkspaceAuthorizationAudit200ItemsItemAfter;
@@ -1609,10 +1617,11 @@ export type SetWorkspaceSecurity200 = {
 
 export type TransferWorkspaceOwnershipBody = {
   /**
-     * @minLength 1
-     * @maxLength 256
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
      */
-  identityId: string;
+  userId: number;
   /**
      * @minimum 0
      * @exclusiveMinimum
@@ -1621,7 +1630,12 @@ export type TransferWorkspaceOwnershipBody = {
 };
 
 export type TransferWorkspaceOwnership200 = {
-  ownerIdentityId: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  ownerUserId: number;
 };
 
 export type RecoverDocumentGovernanceBody = {
@@ -1662,7 +1676,12 @@ export const ExplainDocumentAuthorization200DirectGrantsItemKind = {
 export type ExplainDocumentAuthorization200DirectGrantsItem = {
   role: string;
   sourceShareId: string | null;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   kind: ExplainDocumentAuthorization200DirectGrantsItemKind;
   active: boolean;
 };
@@ -2074,8 +2093,18 @@ export type ListKnowledgeWorkspaces200Item = {
   id: string;
   name: string;
   kind: ListKnowledgeWorkspaces200ItemKind;
-  personalOwnerId: string | null;
-  ownerIdentityId: string | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  personalOwnerId: number | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  ownerUserId: number | null;
   /**
      * @minimum 0
      * @exclusiveMinimum
@@ -2084,7 +2113,12 @@ export type ListKnowledgeWorkspaces200Item = {
   offlineCacheAllowed: boolean;
   icon: string | null;
   description: string;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
   rootCatalogId: string;
   /** @minimum 0 */
@@ -2142,8 +2176,18 @@ export type CreateKnowledgeWorkspace201 = {
   id: string;
   name: string;
   kind: CreateKnowledgeWorkspace201Kind;
-  personalOwnerId: string | null;
-  ownerIdentityId: string | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  personalOwnerId: number | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  ownerUserId: number | null;
   /**
      * @minimum 0
      * @exclusiveMinimum
@@ -2152,7 +2196,12 @@ export type CreateKnowledgeWorkspace201 = {
   offlineCacheAllowed: boolean;
   icon: string | null;
   description: string;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
   rootCatalogId: string;
   /** @minimum 0 */
@@ -2201,8 +2250,18 @@ export type UpdateKnowledgeWorkspace200 = {
   id: string;
   name: string;
   kind: UpdateKnowledgeWorkspace200Kind;
-  personalOwnerId: string | null;
-  ownerIdentityId: string | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  personalOwnerId: number | null;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  ownerUserId: number | null;
   /**
      * @minimum 0
      * @exclusiveMinimum
@@ -2211,7 +2270,12 @@ export type UpdateKnowledgeWorkspace200 = {
   offlineCacheAllowed: boolean;
   icon: string | null;
   description: string;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
   rootCatalogId: string;
   /** @minimum 0 */
@@ -2235,7 +2299,12 @@ export const ListWorkspaceMembers200ItemRole = {
 } as const;
 
 export type ListWorkspaceMembers200Item = {
-  identityId: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  userId: number;
   displayName: string;
   email: string;
   role: ListWorkspaceMembers200ItemRole;
@@ -2271,7 +2340,12 @@ export const SetWorkspaceMember200Role = {
 } as const;
 
 export type SetWorkspaceMember200 = {
-  identityId: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  userId: number;
   displayName: string;
   email: string;
   role: SetWorkspaceMember200Role;
@@ -2349,7 +2423,12 @@ export type ListCatalogChildren200DocumentsItem = {
   /** @minimum 0 */
   position: number;
   updatedAt: string;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /**
      * @minimum 0
      * @exclusiveMinimum
@@ -2622,7 +2701,6 @@ export type ImportDocumentJson200 = {
   document: {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -2640,7 +2718,12 @@ export type ImportDocumentJson200 = {
   label: string;
   color: 'slate' | 'indigo' | 'violet' | 'green' | 'amber' | 'rose';
 })[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -2810,7 +2893,6 @@ export const ListDocuments200ItemsItemAccessMode = {
 export type ListDocuments200ItemsItem = {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -2821,7 +2903,12 @@ export type ListDocuments200ItemsItem = {
   icon: string | null;
   /** @maxItems 12 */
   tags: ListDocuments200ItemsItemTagsItem[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -2920,7 +3007,6 @@ export const CreateDocument201AccessMode = {
 export type CreateDocument201 = {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -2931,7 +3017,12 @@ export type CreateDocument201 = {
   icon: string | null;
   /** @maxItems 12 */
   tags: CreateDocument201TagsItem[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -3006,7 +3097,6 @@ export const GetDocument200AccessMode = {
 export type GetDocument200 = {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -3017,7 +3107,12 @@ export type GetDocument200 = {
   icon: string | null;
   /** @maxItems 12 */
   tags: GetDocument200TagsItem[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -3130,7 +3225,6 @@ export const UpdateDocumentMetadata200AccessMode = {
 export type UpdateDocumentMetadata200 = {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -3141,7 +3235,12 @@ export type UpdateDocumentMetadata200 = {
   icon: string | null;
   /** @maxItems 12 */
   tags: UpdateDocumentMetadata200TagsItem[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -3274,11 +3373,11 @@ export const ListDocumentAcl200ItemRole = {
 export type ListDocumentAcl200Item = {
   documentId: string;
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
      */
-  identityId: string;
+  userId: number;
   actions: ListDocumentAcl200ItemActionsItem[];
   role?: ListDocumentAcl200ItemRole;
   grantedAt?: string;
@@ -3306,11 +3405,11 @@ export type ListDocumentVersions200Item = {
   /** @minimum 0 */
   durableSeq: number;
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
      */
-  createdBy: string;
+  createdBy: number;
   createdAt: string;
 };
 
@@ -3346,11 +3445,11 @@ export type CreateDocumentVersion201 = {
   /** @minimum 0 */
   durableSeq: number;
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
      */
-  createdBy: string;
+  createdBy: number;
   createdAt: string;
 };
 
@@ -3374,11 +3473,11 @@ export type GetDocumentVersion200 = {
   /** @minimum 0 */
   durableSeq: number;
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
      */
-  createdBy: string;
+  createdBy: number;
   createdAt: string;
 };
 
@@ -3451,7 +3550,6 @@ export const RestoreDocumentVersion200AccessMode = {
 export type RestoreDocumentVersion200 = {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -3462,7 +3560,12 @@ export type RestoreDocumentVersion200 = {
   icon: string | null;
   /** @maxItems 12 */
   tags: RestoreDocumentVersion200TagsItem[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -3545,7 +3648,6 @@ export const CopyDocumentTemplate201AccessMode = {
 export type CopyDocumentTemplate201 = {
   /** @pattern ^doc_[A-Za-z0-9_-]{1,64}$ */
   id: string;
-  tenantId: string;
   title: string;
   workspaceId: string;
   /** @pattern ^cat_[A-Za-z0-9_-]{1,64}$ */
@@ -3556,7 +3658,12 @@ export type CopyDocumentTemplate201 = {
   icon: string | null;
   /** @maxItems 12 */
   tags: CopyDocumentTemplate201TagsItem[];
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @pattern ^gen_[A-Za-z0-9_-]{1,64}$ */
   generationId: string;
   /**
@@ -3655,11 +3762,11 @@ export const SetDocumentAcl200Role = {
 export type SetDocumentAcl200 = {
   documentId: string;
   /**
-     * @minLength 1
-     * @maxLength 256
-     * @pattern ^[A-Za-z0-9._:@-]+$
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
      */
-  identityId: string;
+  userId: number;
   actions: SetDocumentAcl200ActionsItem[];
   role?: SetDocumentAcl200Role;
   grantedAt?: string;
@@ -3788,10 +3895,20 @@ offset?: number;
 
 export type ListDocumentComments200ItemsItem = {
   id: string;
-  authorId: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  authorId: number;
   authorName: string;
   body: string;
-  mentionIds: string[];
+  /**
+     * @items.minimum 0
+     * @items.maximum 2147483647
+     * @items.exclusiveMinimum
+     */
+  mentionIds: number[];
   createdAt: string;
   canDelete: boolean;
 };
@@ -3811,10 +3928,11 @@ export type CreateDocumentCommentBody = {
   body: string;
   /**
      * @maxItems 10
-     * @items.minLength 1
-     * @items.maxLength 256
+     * @items.minimum 0
+     * @items.maximum 2147483647
+     * @items.exclusiveMinimum
      */
-  mentionIds?: string[];
+  mentionIds?: number[];
 };
 
 export type CreateDocumentComment201 = {
@@ -3875,7 +3993,12 @@ export type CreateDocumentShare201 = {
   kind: CreateDocumentShare201Kind;
   expiresAt: string;
   revokedAt: string | null;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @minimum 0 */
   joinCount: number;
   createdAt: string;
@@ -3906,7 +4029,12 @@ export type ListDocumentShares200Item = {
   kind: ListDocumentShares200ItemKind;
   expiresAt: string;
   revokedAt: string | null;
-  createdBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  createdBy: number;
   /** @minimum 0 */
   joinCount: number;
   createdAt: string;
@@ -5127,7 +5255,12 @@ export type GetQaSite200SourcesItem = {
   id: string;
   workspaceId: string;
   publicLabel: string;
-  grantedBy: string;
+  /**
+     * @minimum 0
+     * @maximum 2147483647
+     * @exclusiveMinimum
+     */
+  grantedBy: number;
 };
 
 export type GetQaSite200DocumentsItemState = typeof GetQaSite200DocumentsItemState[keyof typeof GetQaSite200DocumentsItemState];

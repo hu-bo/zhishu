@@ -23,7 +23,7 @@ export interface EditorHostServices {
 }
 
 export interface EditorMentionMember {
-  identityId: string;
+  userId: number;
   displayName: string;
   email?: string;
   title?: string;

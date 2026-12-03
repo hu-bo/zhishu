@@ -17,7 +17,7 @@ export function MemberMultiSelect({
   value: MemberChoice[];
   onChange: (value: MemberChoice[]) => void;
   /** 已在空间中的成员不会出现在候选里。 */
-  excludeIds: string[];
+  excludeIds: number[];
   disabled?: boolean;
 }) {
   const id = useId();
@@ -37,15 +37,15 @@ export function MemberMultiSelect({
     enabled: open && !disabled,
     staleTime: 15_000,
   });
-  const selectedIds = new Set(value.map((member) => member.identityId));
+  const selectedIds = new Set(value.map((member) => member.userId));
   const excludedIds = new Set(excludeIds);
   const items = (query.data ?? []).filter(
-    (member) => !selectedIds.has(member.identityId) && !excludedIds.has(member.identityId),
+    (member) => !selectedIds.has(member.userId) && !excludedIds.has(member.userId),
   );
   const toggle = (member: MemberChoice) => {
     onChange(
-      selectedIds.has(member.identityId)
-        ? value.filter((item) => item.identityId !== member.identityId)
+      selectedIds.has(member.userId)
+        ? value.filter((item) => item.userId !== member.userId)
         : [...value, member],
     );
   };
@@ -58,10 +58,10 @@ export function MemberMultiSelect({
       >
         {value.map((member) => (
           <span
-            key={member.identityId}
+            key={member.userId}
             className="flex items-center gap-1 rounded-full bg-secondary py-0.5 pr-1 pl-2.5 text-xs"
           >
-            <span className="max-w-36 truncate" title={member.email || member.identityId}>
+            <span className="max-w-36 truncate" title={member.email || String(member.userId)}>
               {member.displayName}
             </span>
             <button
@@ -153,7 +153,7 @@ export function MemberMultiSelect({
               >
                 {items.map((member, index) => (
                   <li
-                    key={member.identityId}
+                    key={member.userId}
                     id={`${id}-${index}`}
                     role="option"
                     aria-selected={index === active}

@@ -1,6 +1,8 @@
 # document-contracts 设计规划
 
-> 2026-12-02：新快照以 generationId/durableSeq 定位，不再输出或存储 snapshotRevision；当前 0.1 兼容窗口仍接受该旧可选输入。服务端 JSON 随正文事务同步更新，投影 outbox 已删除。下文旧快照计数器描述为历史设计。
+当前内容契约为 v8：成员提及属性使用本地数字 `userId`（正整数），替代 Casdoor 字符串标识；旧 `identityId` 属性会被校验拒绝，不自动映射。空库重建后按当前 API 通讯录提供成员候选，正文、协同、导入导出和通知共用该契约。
+
+> 2026-12-03：快照统一以 generationId/durableSeq 定位，输入和输出均不再接受 snapshotRevision。服务端 JSON 随正文事务同步更新，投影 outbox 已删除。
 
 状态：M2 实现中。对应 `packages/document-contracts`；[返回文档地图](../README.md)。内容 Schema、语义校验、快照兼容、协同快照字段、原子操作批次、迁移执行器、资产引用/选区锚点合约、临时协同 Presence 合约和 Block ID helper 已实现；迁移代次事务、资产流程、AI/事件合约仍按阶段推进；服务端已实现最新 JSON 投影/outbox 和存量代次回填，但 snapshot-ready 消费合约和索引事件仍未接入；包尚未发布。
 
@@ -39,7 +41,7 @@ app-server 与 app-web 使用不同 Zod 主版本，共享包不导出任何一�
 | 对象                    | 必要信息                                                                                                  | 语义                                                                     |
 | ----------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `DocumentContent`       | `type: doc`、节点数组                                                                                     | 纯内容，可在新文档尚未分配 documentId 时使用                             |
-| `DocumentSnapshot`      | documentId、schemaVersion、extensions、snapshotRevision、content；协同快照增加 generationId/durableSeq    | 普通快照无代次游标；协同快照 generationId/durableSeq 必须成对出现        |
+| `DocumentSnapshot`      | documentId、schemaVersion、extensions、content；协同快照增加 generationId/durableSeq                      | 普通快照无代次游标；协同快照 generationId/durableSeq 必须成对出现        |
 | `Block`                 | 节点 type、`attrs.blockId`、合法 attrs、content                                                           | 扩展定义哪些节点可独立寻址；文本与 Mark 无 blockId                       |
 | `ExtensionRequirement`  | 扩展名、内容格式版本、是否必需                                                                            | 格式兼容声明；不等于 npm 包版本，也不装载任意代码                        |
 | `OperationBatch`        | operationId、目标代次、操作列表、前置条件                                                                 | 一次逻辑变更，全部通过校验才应用                                         |
@@ -48,9 +50,9 @@ app-server 与 app-web 使用不同 Zod 主版本，共享包不导出任何一�
 | `SourceReference`       | 来源 documentId、版本、blockId、知识域引用                                                                | 可回溯引用；是否有权访问由服务端决定                                     |
 | `CollaborationPresence` | 协议版本、显示名、颜色、可选 Yjs relative-position 选区                                                   | ≤2 KiB 临时不可信数据；不进入快照，不代表身份或权限                      |
 
-`schemaVersion` 表示内容格式，`generationId` 表示协同文档代次，`snapshotRevision` 表示 JSON 快照版本，`durableSeq` 表示该代次服务端已持久化更新的位置；这些字段不得混作一个版本号。元数据另有 `metadataRevision`，由 documents 模块维护。
+`schemaVersion` 表示内容格式，`generationId` 表示协同文档代次，`durableSeq` 表示该代次服务端已持久化更新的位置；这些字段不得混作一个版本号。元数据另有 `metadataRevision`，由 documents 模块维护。
 
-本设计将 `schemaVersion` 定义为正整数主版本；任何会让旧解析器丢失/误读内容的结构变化都递增该值。向后兼容且能无损保留的可选扩展可以在当前主版本内发布，具体 Node 属性的内容版本由 `extensions[].version` 声明。`snapshotRevision` 由服务端在同 generation 内递增，内容相同的重试可复用原 revision。
+本设计将 `schemaVersion` 定义为正整数主版本；任何会让旧解析器丢失/误读内容的结构变化都递增该值。向后兼容且能无损保留的可选扩展可以在当前主版本内发布，具体 Node 属性的内容版本由 `extensions[].version` 声明。同一 generation 的快照由 `durableSeq` 定位。
 
 建议最小内容示例：
 
@@ -79,13 +81,12 @@ Block ID 固定为 `block_` 加 UUID；`createBlockId()` 创建新身份。复�
   "generationId": "gen_01",
   "schemaVersion": 1,
   "extensions": [{ "name": "editor-basic", "version": "1.0.0", "required": true }],
-  "snapshotRevision": 12,
   "durableSeq": 48,
   "content": { "type": "doc", "content": [] }
 }
 ```
 
-`generationId` 与 `durableSeq` 必须成对解释；快照 `content` 始终使用 DC-01 的内容树。`snapshotRevision` 在同一 generation 中单调递增，表示 JSON 快照版本；`durableSeq` 表示快照包含的最大已持久化 Yjs 更新序列。`extensions` 是兼容性声明，不是运行时插件清单；客户端不得据此动态加载代码。
+`generationId` 与 `durableSeq` 必须成对解释；快照 `content` 始终使用 DC-01 的内容树。`durableSeq` 表示快照包含的最大已持久化 Yjs 更新序列。`extensions` 是兼容性声明，不是运行时插件清单；客户端不得据此动态加载代码。
 
 DC-07 新增 `AssetReferenceSchema` 和 `AnchorSchema`，并随内容 schemas 进入 OpenAPI components。资产身份只能是 `assetId`；图片 alt 可为空字符串表达装饰性图片，尺寸可选且有上限；PDF 附件使用 `application/pdf` 和文件名。客户端不得把短时下载地址或对象存储内部键写入快照。图片与 PDF Block 可保存稳定引用，引用 Schema 本身不授权访问资产。
 
@@ -129,7 +130,7 @@ M1 最小操作集为 `insert-block`、`delete-block`、`replace-block`、`move-
 
 ## 6. 事件与流合约
 
-文档持久化事件包含 eventId、documentId、generationId、durableSeq/snapshotRevision、发生时间与快照引用。租户和空间等路由信息由服务端事件信封补充；消费者不能仅凭事件内容跳过权限规则。事件可能重复/乱序，消费者据事件标识和版本去重并拒绝旧版本覆盖。
+文档持久化事件包含 eventId、documentId、generationId、durableSeq、发生时间与快照引用。租户和空间等路由信息由服务端事件信封补充；消费者不能仅凭事件内容跳过权限规则。事件可能重复/乱序，消费者据事件标识和版本去重并拒绝旧版本覆盖。
 
 投影事件的语义载荷示例：
 
@@ -140,9 +141,8 @@ M1 最小操作集为 `insert-block`、`delete-block`、`replace-block`、`move-
   "documentId": "doc_01",
   "generationId": "gen_01",
   "durableSeq": 48,
-  "snapshotRevision": 12,
   "occurredAt": "2026-09-26T02:00:00Z",
-  "snapshotRef": "internal://documents/doc_01/generations/gen_01/snapshots/12"
+  "snapshotRef": "internal://documents/doc_01/generations/gen_01/snapshots/48"
 }
 ```
 
@@ -195,4 +195,4 @@ M1 完成 DC-01—06 的规范与最小消费例；M2 补齐代次、资产和�
 
 ## 正文成员提及（2026-10-31）
 
-内容版本 v6 新增行内原子节点 `mention`，属性仅 `identityId`（稳定主体标识）和 `label`（显示名称，1–80 字符）。`MentionSchema`、`DocumentMention` 与 `collectDocumentMentions` 从公开入口导出；后者按包含块的稳定 blockId 与成员标识去重，不从文字中的 @ 解析身份。v1–v5 不接受此节点，v5 → v6 迁移保留原文。节点不携带通知、租户、权限、头像 URL 等业务数据，出现已离开成员的历史提及不影响内容读取。JSON/HTML 保留关联；Markdown/纯文本显式降级为 @姓名。
+内容版本 v6 新增行内原子节点 `mention`，属性仅 `userId`（稳定主体标识）和 `label`（显示名称，1–80 字符）。`MentionSchema`、`DocumentMention` 与 `collectDocumentMentions` 从公开入口导出；后者按包含块的稳定 blockId 与成员标识去重，不从文字中的 @ 解析身份。v1–v5 不接受此节点，v5 → v6 迁移保留原文。节点不携带通知、租户、权限、头像 URL 等业务数据，出现已离开成员的历史提及不影响内容读取。JSON/HTML 保留关联；Markdown/纯文本显式降级为 @姓名。

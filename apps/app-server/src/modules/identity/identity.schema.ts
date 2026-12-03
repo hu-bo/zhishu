@@ -1,14 +1,17 @@
 import { z } from "zod";
 
-export const principalSchema = z.object({
-  identityId: z.string(),
-  tenantId: z.string().min(1).max(128),
+export const authenticatedIdentitySchema = z.object({
+  identityId: z.string().min(1).max(256),
   username: z.string(),
   displayName: z.string(),
   // Casdoor profiles may have no email; the directory keys on displayName then.
   email: z.union([z.string().email(), z.literal("")]),
   globalRoles: z.array(z.string()).readonly(),
   active: z.boolean(),
+});
+
+export const principalSchema = authenticatedIdentitySchema.extend({
+  userId: z.number().int().positive().max(2147483647),
 });
 
 export const mockLoginResponseSchema = z.object({
@@ -21,8 +24,9 @@ export const mockLoginResponseSchema = z.object({
 export const mockLoginBodySchema = z
   .object({
     /** Select which mock identity to log in as; defaults to the first user. */
-    userId: z.string().optional(),
+    identityId: z.string().optional(),
   })
+  .strict()
   .nullable()
   .optional();
 

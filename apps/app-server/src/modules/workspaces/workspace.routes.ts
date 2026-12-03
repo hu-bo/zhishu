@@ -96,7 +96,7 @@ export async function workspaceRoutes(app: FastifyInstance, service: WorkspaceSe
       service.listMembers(requirePrincipal(request.principal), request.params.workspaceId),
   );
   typed.put(
-    "/workspaces/:workspaceId/members/:identityId",
+    "/workspaces/:workspaceId/members/:userId",
     {
       schema: {
         ...common,
@@ -110,12 +110,12 @@ export async function workspaceRoutes(app: FastifyInstance, service: WorkspaceSe
       service.setMember(
         requirePrincipal(request.principal),
         request.params.workspaceId,
-        request.params.identityId,
+        request.params.userId,
         request.body,
       ),
   );
   typed.delete(
-    "/workspaces/:workspaceId/members/:identityId",
+    "/workspaces/:workspaceId/members/:userId",
     {
       schema: {
         ...common,
@@ -128,7 +128,7 @@ export async function workspaceRoutes(app: FastifyInstance, service: WorkspaceSe
       await service.removeMember(
         requirePrincipal(request.principal),
         request.params.workspaceId,
-        request.params.identityId,
+        request.params.userId,
       );
       return reply.code(204).send(null);
     },

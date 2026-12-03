@@ -23,11 +23,7 @@ const extensionSchema = z
   })
   .strict();
 
-const identityIdSchema = z
-  .string()
-  .min(1)
-  .max(256)
-  .regex(/^[A-Za-z0-9._:@-]+$/);
+const userIdSchema = z.number().int().positive().max(2147483647);
 
 const documentTagsSchema = z
   .array(
@@ -80,14 +76,13 @@ export const documentListQuerySchema = z
 export const documentSchema = z
   .object({
     id: documentIdSchema,
-    tenantId: z.string(),
     title: z.string(),
     workspaceId: z.string(),
     catalogId: catalogIdSchema,
     position: z.number().int().nonnegative(),
     icon: documentIconSchema,
     tags: documentTagsSchema,
-    createdBy: z.string(),
+    createdBy: z.number().int().positive().max(2147483647),
     generationId: z.string().regex(/^gen_[A-Za-z0-9_-]{1,64}$/),
     schemaVersion: z.number().int().positive(),
     extensions: z.array(extensionSchema),
@@ -167,7 +162,7 @@ export const documentVersionSchema = z
     name: z.string(),
     kind: z.enum(["named", "automatic"]),
     durableSeq: z.number().int().nonnegative(),
-    createdBy: identityIdSchema,
+    createdBy: userIdSchema,
     createdAt: z.string().datetime(),
   })
   .strict();
@@ -241,7 +236,7 @@ export const importDocumentResultSchema = z.discriminatedUnion("status", [
 ]);
 
 export const documentAclParamsSchema = documentParamsSchema.extend({
-  identityId: identityIdSchema,
+  userId: z.coerce.number().int().positive().max(2147483647),
 });
 
 export const setDocumentAclBodySchema = z.union([
@@ -257,7 +252,7 @@ export const setDocumentAclBodySchema = z.union([
 export const documentAclSchema = z
   .object({
     documentId: z.string(),
-    identityId: identityIdSchema,
+    userId: userIdSchema,
     actions: z.array(z.enum(permissionActions)),
     role: z.enum(accessRoles).optional(),
     grantedAt: z.string().datetime().optional(),

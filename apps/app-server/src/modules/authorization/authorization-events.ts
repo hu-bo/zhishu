@@ -52,13 +52,7 @@ export class AuthorizationEventWorker {
     const expired = await this.db
       .select({ documentId: documents.id, generationId: documentGenerations.id })
       .from(documentShares)
-      .innerJoin(
-        documents,
-        and(
-          eq(documents.tenantId, documentShares.tenantId),
-          eq(documents.id, documentShares.documentId),
-        ),
-      )
+      .innerJoin(documents, and(eq(documents.id, documentShares.documentId)))
       .innerJoin(
         documentGenerations,
         and(
@@ -83,10 +77,7 @@ export class AuthorizationEventWorker {
       .orderBy(asc(authorizationEvents.id))
       .limit(100);
     const scopes = new Map(
-      events.map((event) => [
-        `${event.tenantId}:${event.workspaceId}:${event.documentId ?? "*"}`,
-        event,
-      ]),
+      events.map((event) => [`${event.workspaceId}:${event.documentId ?? "*"}`, event]),
     );
     for (const event of scopes.values()) {
       // A purge removes the rows used below. Its before-delete event retains only
@@ -102,7 +93,6 @@ export class AuthorizationEventWorker {
         .innerJoin(documentGenerations, eq(documents.id, documentGenerations.documentId))
         .where(
           and(
-            eq(documents.tenantId, event.tenantId),
             event.documentId
               ? eq(documents.id, event.documentId)
               : eq(documents.workspaceId, event.workspaceId),

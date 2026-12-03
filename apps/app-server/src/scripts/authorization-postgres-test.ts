@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 const url = process.env.AUTHORIZATION_TEST_DATABASE_URL;
 if (!url || !/^\/zhishu_permission_test_[a-z0-9_]+$/.test(new URL(url).pathname))
   throw new Error(
-    "Set AUTHORIZATION_TEST_DATABASE_URL to a fresh, isolated local zhishu_permission_test_* database. The suite applies migrations.",
+    "Set AUTHORIZATION_TEST_DATABASE_URL to a fresh, isolated local zhishu_permission_test_* database. The suite initializes the current schema.",
   );
 const require = createRequire(import.meta.url);
 const child = spawn(

@@ -1,12 +1,20 @@
 # 知书服务端
 
-## 数据库精简升级（2026-12-02）
+## 当前数据库模型（2026-12-03）
 
-当前 Schema 为 **33 张表、345 个字段**。正文 JSON 位于 `document_generations.content`，与 durable sequence 同步提交；检查点位于 `document_generations` / `document_versions`。投影队列与 Worker 已退役，`/health/ready` 只报告数据库就绪。
+采用单公司模型，共 **33 张表、315 个字段**，业务表不再保存 `tenant_id`。现有 `identity_profiles.id` 是 PostgreSQL 自动生成的正整数主键；`identity_profiles.identity_id` 唯一保存 Casdoor 身份标识。登录验证后原子创建或同步用户，多次与并发登录复用同一 ID。API 的 `userId`、成员授权、所有者、创建者、评论、通知和助手会话均使用本地数字用户 ID。
 
-停止所有 API/Worker 并备份数据库后，先运行 `pnpm --dir apps/app-server projection:backfill --offline`，再显式运行 `pnpm --dir apps/app-server db:migrate`。修复脚本只接受回环地址，覆盖所有代次并校验哈希和连续增量；缺失、不兼容正文必须先修复。新增 0002 负责检查与回填合表，0003 恢复基线遗漏的授权触发器。附件大小冲突和旧完成时间差异会阻止迁移，需核对对象与历史语义后处理。未执行业务库迁移。
+本轮按空库重建，不更新 migration 文件；本轮的空库初始化以当前 Schema 为准。停止旧服务并自行删除旧表后，在进程环境提供目标库 `DATABASE_URL`，执行：
 
-`actual_size` 在完成前预留请求大小，完成时由对象存储校验，ready 后为已验证大小。旧上传状态继续支持取消和清理。`snapshotRevision` 不再输出；通用内容契约暂接受旧可选输入，快照身份改用代次与序号。索引指纹与证据 ID 升级后必须重建，旧证据重新检索。禁止混跑旧二进制；回退须恢复兼容数据库备份。详见[实施方案](../../docs/apps/database-simplification-proposal.md)。
+```powershell
+pnpm --dir apps/app-server db:push
+```
+
+该命令先构建当前 Schema，再创建表、索引和外键，最后执行 `database/authorization-hooks.sql` 安装授权及身份状态触发器。单独重装触发器使用 `pnpm --dir apps/app-server db:hooks`。普通服务启动不自动建表。测试直接从当前 Schema 初始化专用空库，不生成 migration。
+
+正文 JSON 位于 `document_generations.content`，与 durable sequence 同步提交；检查点位于 `document_generations` / `document_versions`。投影队列与 Worker 已退役，`/health/ready` 只报告数据库就绪。已删除失效的旧正文迁移、投影回填脚本。
+
+文档内容契约当前为 v8，成员提及使用数字 `attrs.userId`，旧 `attrs.identityId` 不做转换。协同票据主体也是数字用户 ID。重建后清除旧浏览器离线缓存并重建 RAG 索引；旧协议与旧二进制不可混跑。`actual_size` 在完成前预留请求大小，ready 后为对象存储核验的大小。详见[实施方案](../../docs/apps/database-simplification-proposal.md)。
 
 Fastify 提供 HTTP API，Hocuspocus 另开 WebSocket 监听。PostgreSQL 保存文档代次、Yjs 更新、授权关系和业务数据。模块入口在 [app.ts](src/app.ts)，进程启动与关闭在 [server.ts](src/server.ts)。本地联调见 [快速开始](../../README.md#本地启动)，业务边界见 [服务端设计](../../docs/apps/app-server.md)。
 
@@ -16,7 +24,7 @@ Fastify 提供 HTTP API，Hocuspocus 另开 WebSocket 监听。PostgreSQL 保存
 
 | 配置                                                                          | 用途                                                                                             |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `NODE_ENV`、`DATABASE_URL`                                                    | 运行环境与 PostgreSQL 连接。上线前备份，显式执行 migration                                       |
+| `NODE_ENV`、`DATABASE_URL`                                                    | 运行环境与 PostgreSQL 连接。空库显式执行 `db:push` 初始化                                        |
 | `AUTH_MODE`                                                                   | 本地开发用 `mock`，生产用 `external`                                                             |
 | `AUTH_SERVICE_URL`、`AUTH_SERVICE_TOKEN_TRANSPORT`、`AUTH_SERVICE_TIMEOUT_MS` | external 模式使用平台 Auth Service 复核 Bearer token。传递方式默认 `query`，超时默认 5 秒        |
 | `HOST`、`PORT`                                                                | HTTP API 监听地址，默认 `0.0.0.0:9010`                                                           |
@@ -28,7 +36,7 @@ Fastify 提供 HTTP API，Hocuspocus 另开 WebSocket 监听。PostgreSQL 保存
 
 ### 登录
 
-mock 模式用 `POST /api/auth/mock/login` 签发进程内的 8 小时 token，`GET /api/auth/me` 查询身份，`POST /api/auth/logout` 撤销当前 token。重启后重新登录。生产装配内置 Auth Service 适配器。前端通过平台 SDK 完成授权码交换与刷新，服务端通过 Auth Service 的 `/api/me` 验证身份，使用 Casdoor 的组织作为租户隔离域。需为 `zhishu` 应用登记前端 origin 与 `/callback` 回调。文档权限由 [授权规则](../../docs/authorization.md) 决定。
+mock 模式用 `POST /api/auth/mock/login` 签发进程内的 8 小时 token，`GET /api/auth/me` 查询身份，`POST /api/auth/logout` 撤销当前 token。重启后重新登录。生产装配内置 Auth Service 适配器。前端通过平台 SDK 完成授权码交换与刷新，服务端通过 Auth Service 的 `/api/me` 验证身份，将验证后的 Casdoor 身份映射为本地自增用户 ID，空间和文档权限由本项目管理。需为 `zhishu` 应用登记前端 origin 与 `/callback` 回调。文档权限由 [授权规则](../../docs/authorization.md) 决定。
 
 ### 附件对象存储
 
@@ -53,7 +61,7 @@ pnpm --dir apps/app-server start
 
 - 静态服务托管 `apps/app-web/dist`，将 `/api/*` 转发至 HTTP 服务，为前端页面配置 SPA 回退。SSE 路径关闭代理缓冲并保留流式响应。
 - 将 `COLLABORATION_PUBLIC_URL` 转发至 WebSocket 端口，转发升级请求并保留浏览器 Origin。新建文档后用两个会话检查实时同步和已保存状态。
-- `/health/live` 检查 HTTP 服务，`/health/ready` 查询数据库和投影队列计数。配置 `METRICS_BEARER_TOKEN` 后，使用该 token 读取 `/metrics`。Swagger UI 可通过 `SWAGGER_UI_ENABLED` 关闭。
+- `/health/live` 检查 HTTP 服务，`/health/ready` 检查数据库连接。配置 `METRICS_BEARER_TOKEN` 后，使用该 token 读取 `/metrics`。Swagger UI 可通过 `SWAGGER_UI_ENABLED` 关闭。
 
 | 现象                                     | 先检查                                                                                        |
 | ---------------------------------------- | --------------------------------------------------------------------------------------------- |

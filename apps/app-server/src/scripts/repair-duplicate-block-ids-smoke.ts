@@ -75,20 +75,10 @@ function collectIds(content: unknown): string[] {
 
 try {
   await app.ready();
-  const principal: Principal = {
-    identityId: "mock-user-001",
-    tenantId: "local",
-    username: "mock-user",
-    displayName: "Mock User",
-    email: "mock@example.invalid",
-    globalRoles: ["user"],
-    active: true,
-  };
-  const created = await repository.create(
-    principal.tenantId,
-    principal.identityId,
-    "Repair fixture",
-  );
+  const login = await app.inject({ method: "POST", url: "/api/auth/mock/login" });
+  assert.equal(login.statusCode, 200);
+  const principal = login.json<{ user: Principal }>().user;
+  const created = await repository.create(principal.userId, "Repair fixture");
   documentId = created.id;
   const duplicatedContent: DocumentContent = {
     type: "doc",
@@ -111,8 +101,7 @@ try {
   const receipt = await repository.persistUpdate({
     documentId: created.id,
     generationId: created.generationId,
-    tenantId: created.tenantId,
-    subjectId: principal.identityId,
+    subjectId: principal.userId,
     updateHash: sourceHash,
     updateBytes: sourceUpdate,
     contentChanged: true,
@@ -122,12 +111,7 @@ try {
 
   const preview = await service.repairDuplicateBlockIds(principal, created.id, false);
   assert.deepEqual(preview, { status: "repairable", duplicateCount: 1 });
-  const beforeApply = await repository.findActiveForAction(
-    created.id,
-    principal.tenantId,
-    principal.identityId,
-    "write",
-  );
+  const beforeApply = await repository.findActiveForAction(created.id, principal.userId, "write");
   assert.equal(beforeApply?.generationId, created.generationId);
 
   const repair = await service.repairDuplicateBlockIds(principal, created.id, true);
@@ -137,12 +121,7 @@ try {
   assert.equal(repair.previousGenerationId, created.generationId);
   assert.notEqual(repair.generationId, created.generationId);
 
-  const active = await repository.findActiveForAction(
-    created.id,
-    principal.tenantId,
-    principal.identityId,
-    "write",
-  );
+  const active = await repository.findActiveForAction(created.id, principal.userId, "write");
   assert.ok(active);
   assert.equal(active.generationId, repair.generationId);
   assert.equal(active.durableSeq, 1);

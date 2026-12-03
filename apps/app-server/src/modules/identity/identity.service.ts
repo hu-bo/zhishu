@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { getMockUser, mockUser } from "./mock-user.js";
-import type { Principal } from "./identity.types.js";
+import type { AuthenticatedIdentity } from "./identity.types.js";
 
 // base64url segments plus the dots of a JWT (mock sessions are single-segment tokens).
 const bearerTokenPattern = /^Bearer ([A-Za-z0-9._-]+)$/i;
@@ -14,8 +14,8 @@ export class MockIdentityService {
 
   constructor(private readonly tokenTtlSeconds: number) {}
 
-  createSession(userId?: string): { accessToken: string; expiresAt: Date; user: Principal } {
-    const user = getMockUser(userId) ?? mockUser;
+  createSession(identityId?: string): { accessToken: string; expiresAt: Date } {
+    const user = getMockUser(identityId) ?? mockUser;
     const now = Date.now();
     for (const [token, session] of this.sessions) {
       if (session.expiresAt <= now) this.sessions.delete(token);
@@ -24,10 +24,10 @@ export class MockIdentityService {
     const accessToken = randomBytes(32).toString("base64url");
     const expiresAt = new Date(now + this.tokenTtlSeconds * 1000);
     this.sessions.set(accessToken, { expiresAt: expiresAt.getTime(), identityId: user.identityId });
-    return { accessToken, expiresAt, user };
+    return { accessToken, expiresAt };
   }
 
-  authenticate(authorization: string | undefined): Principal | null {
+  authenticate(authorization: string | undefined): AuthenticatedIdentity | null {
     const token = getBearerToken(authorization);
     if (!token) return null;
 

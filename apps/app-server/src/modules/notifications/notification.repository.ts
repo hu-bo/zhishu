@@ -14,32 +14,26 @@ export async function insertNotifications(
   if (values.length) await db.insert(notifications).values(values).onConflictDoNothing();
 }
 
-export async function documentRecipients(
-  db: Pick<Database, "select">,
-  tenantId: string,
-  documentId: string,
-) {
+export async function documentRecipients(db: Pick<Database, "select">, documentId: string) {
   const rows = await db
-    .select({ identityId: identityProfiles.identityId })
+    .select({ userId: identityProfiles.id })
     .from(identityProfiles)
     .where(
       and(
-        eq(identityProfiles.tenantId, tenantId),
         exists(
           db
             .select({ one: sql`1` })
             .from(documents)
             .where(
               and(
-                eq(documents.tenantId, tenantId),
                 eq(documents.id, documentId),
-                documentActionSql({ tenantId, identityId: identityProfiles.identityId }, "read"),
+                documentActionSql({ userId: identityProfiles.id }, "read"),
               ),
             ),
         ),
       ),
     );
-  return rows.map((r) => r.identityId);
+  return rows.map((r) => r.userId);
 }
 
 export class NotificationRepository {
@@ -69,24 +63,11 @@ export class NotificationRepository {
         readAt: notifications.readAt,
       })
       .from(notifications)
-      .leftJoin(
-        identityProfiles,
-        and(
-          eq(identityProfiles.tenantId, notifications.tenantId),
-          eq(identityProfiles.identityId, notifications.actorId),
-        ),
-      )
-      .leftJoin(
-        documents,
-        and(
-          eq(documents.tenantId, notifications.tenantId),
-          eq(documents.id, notifications.documentId),
-        ),
-      )
+      .leftJoin(identityProfiles, and(eq(identityProfiles.id, notifications.actorId)))
+      .leftJoin(documents, and(eq(documents.id, notifications.documentId)))
       .where(
         and(
-          eq(notifications.tenantId, principal.tenantId),
-          eq(notifications.recipientId, principal.identityId),
+          eq(notifications.recipientId, principal.userId),
           input.unread ? isNull(notifications.readAt) : undefined,
           cursor
             ? or(
@@ -106,13 +87,7 @@ export class NotificationRepository {
     const [count] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(notifications)
-      .where(
-        and(
-          eq(notifications.tenantId, principal.tenantId),
-          eq(notifications.recipientId, principal.identityId),
-          isNull(notifications.readAt),
-        ),
-      );
+      .where(and(eq(notifications.recipientId, principal.userId), isNull(notifications.readAt)));
     return {
       items: page.map((n) => ({
         ...n,
@@ -135,8 +110,7 @@ export class NotificationRepository {
       .set({ readAt: new Date() })
       .where(
         and(
-          eq(notifications.tenantId, principal.tenantId),
-          eq(notifications.recipientId, principal.identityId),
+          eq(notifications.recipientId, principal.userId),
           id ? eq(notifications.id, id) : undefined,
           isNull(notifications.readAt),
         ),
@@ -146,13 +120,7 @@ export class NotificationRepository {
       const [existing] = await this.db
         .select({ id: notifications.id })
         .from(notifications)
-        .where(
-          and(
-            eq(notifications.tenantId, principal.tenantId),
-            eq(notifications.recipientId, principal.identityId),
-            eq(notifications.id, id),
-          ),
-        );
+        .where(and(eq(notifications.recipientId, principal.userId), eq(notifications.id, id)));
       if (!existing) throw new DomainError("NOT_FOUND", "通知不存在");
     }
   }

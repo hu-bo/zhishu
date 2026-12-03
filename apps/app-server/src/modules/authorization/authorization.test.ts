@@ -8,7 +8,7 @@ import { ShareService } from "../documents/share.service.js";
 import { CURRENT_DOCUMENT_SCHEMA_VERSION } from "@zhishu/document-contracts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { initializeTestSchema } from "../../../database/test-schema.js";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -20,7 +20,7 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { createCollaborationServer } from "../collaboration/hocuspocus.server.js";
 import { registerIdentityGuard } from "../identity/index.js";
-import { principalFromVerifiedIdentity } from "../identity/auth-service-authenticator.js";
+import { identityFromVerifiedIdentity } from "../identity/auth-service-authenticator.js";
 import { rememberIdentities } from "../identity/identity-directory.js";
 import { eq } from "drizzle-orm";
 import Fastify from "fastify";
@@ -28,7 +28,7 @@ import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod
 import type { Database } from "../../../database/index.js";
 import * as schema from "../../../database/schema/index.js";
 import { createDocumentService, documentsModule } from "../documents/index.js";
-import { SessionInvalidator } from "./permissions.js";
+import { SessionInvalidator, loadDocumentAclKeys } from "./permissions.js";
 import { registerErrorHandlers } from "../../plugins/errors.js";
 import { loadConfig } from "../../config.js";
 import type { Principal } from "../identity/identity.types.js";
@@ -86,34 +86,24 @@ test(
       : drizzle(memory!, { schema })) as unknown as Database;
     const app = Fastify({ logger: false });
     try {
-      const journal = JSON.parse(
-        await readFile("database/migrations/meta/_journal.json", "utf8"),
-      ) as { entries: { tag: string }[] };
-      for (const { tag } of journal.entries) {
-        await pg.exec(await readFile(`database/migrations/${tag}.sql`, "utf8"));
-      }
-      const principals = new Map<string, Principal>(
-        ["owner", "admin", "editor", "viewer", "guest", "other"].map((identityId) => [
+      await initializeTestSchema((statement) => pg.exec(statement));
+      const resolved = await rememberIdentities(
+        db,
+        ["owner", "admin", "editor", "viewer", "guest", "other"].map((identityId) => ({
           identityId,
-          {
-            identityId,
-            tenantId: identityId === "other" ? "other" : "test",
-            username: identityId,
-            displayName: identityId,
-            email: `${identityId}@example.test`,
-            active: true,
-            globalRoles: [],
-          } satisfies Principal,
-        ]),
-      );
-      await db.insert(schema.identityProfiles).values(
-        [...principals.values()].map((p) => ({
-          tenantId: p.tenantId,
-          identityId: p.identityId,
-          displayName: p.displayName,
-          email: p.email,
+          username: identityId,
+          displayName: identityId,
+          email: `${identityId}@example.test`,
+          active: true,
+          globalRoles: [],
         })),
       );
+      const principals = new Map(resolved.map((principal) => [principal.identityId, principal]));
+      const localUserId = (identityId: string) => {
+        const principal = principals.get(identityId);
+        if (!principal) throw new Error(`Missing fixture user: ${identityId}`);
+        return principal.userId;
+      };
       app.decorate("db", db);
       app.decorateRequest("principal", null);
       app.addHook("onRequest", async (request) => {
@@ -125,9 +115,9 @@ test(
       const revoked: string[] = [];
       let liveRoom: ReturnType<typeof createCollaborationServer> | undefined;
       const revoker = {
-        revokeDocumentSessions(id: string, generationId: string, identityId?: string) {
+        revokeDocumentSessions(id: string, generationId: string, userId?: number) {
           revoked.push(id);
-          liveRoom?.revokeDocumentSessions(id, generationId, identityId);
+          liveRoom?.revokeDocumentSessions(id, generationId, userId);
         },
       };
       const config = loadConfig({
@@ -177,23 +167,61 @@ test(
         return response;
       }
       await t.test(
+        "concurrent authentication resolves one local user and never trusts supplied user IDs",
+        async () => {
+          const identity = identityFromVerifiedIdentity({
+            identityId: "company/new-user",
+            displayName: "新成员",
+            active: true,
+            roles: [],
+          });
+          const guarded = Fastify({ logger: false });
+          guarded.decorate("db", db);
+          registerIdentityGuard(guarded, {
+            authenticate: () => ({ ...identity, userId: owner.userId }),
+          });
+          guarded.get("/me", async (request) => request.principal);
+          try {
+            const responses = await Promise.all(
+              Array.from({ length: 6 }, () => guarded.inject({ method: "GET", url: "/me" })),
+            );
+            const users = responses.map((response) => {
+              assert.equal(response.statusCode, 200);
+              return response.json<Principal>();
+            });
+            assert.ok(Number.isInteger(users[0]!.userId) && users[0]!.userId > 0);
+            assert.notEqual(users[0]!.userId, owner.userId);
+            assert.equal(new Set(users.map((user) => user.userId)).size, 1);
+            assert.ok(users.every((user) => user.identityId === identity.identityId));
+            const [renamed] = await rememberIdentities(db, [
+              { ...identity, displayName: "更新姓名" },
+            ]);
+            assert.equal(renamed?.userId, users[0]!.userId);
+            assert.equal(renamed?.displayName, "更新姓名");
+          } finally {
+            await guarded.close();
+          }
+        },
+      );
+      await t.test(
         "first use gives each Casdoor identity a private document destination",
         async () => {
           const alice = "fresh/alice";
           const bob = "fresh/bob";
           for (const identityId of [alice, bob]) {
-            const principal = principalFromVerifiedIdentity({
+            const identity = identityFromVerifiedIdentity({
               identityId,
               displayName: identityId,
               roles: ["user"],
               active: true,
             });
+            const [principal] = await rememberIdentities(db, [identity]);
+            assert.ok(principal);
             principals.set(identityId, principal);
-            await rememberIdentities(db, [principal]);
           }
           const list = async (identityId: string) =>
             (await call("GET", "/knowledge/workspaces", undefined, identityId)).json<
-              { id: string; kind: string; personalOwnerId: string | null; rootCatalogId: string }[]
+              { id: string; kind: string; personalOwnerId: number | null; rootCatalogId: string }[]
             >();
           const [firstList, created] = await Promise.all([
             list(alice),
@@ -202,7 +230,7 @@ test(
           assert.equal(firstList.length, 1);
           const personal = firstList[0]!;
           assert.equal(personal.kind, "personal");
-          assert.equal(personal.personalOwnerId, alice);
+          assert.equal(personal.personalOwnerId, localUserId(alice));
           const document = created.json<{
             id: string;
             workspaceId: string;
@@ -212,12 +240,16 @@ test(
           assert.equal(document.workspaceId, personal.id);
           assert.equal(document.catalogId, personal.rootCatalogId);
           assert.equal(document.accessMode, "personal");
+          assert.deepEqual(await loadDocumentAclKeys(db, document.id), [
+            `document:${document.id}`,
+            `user:${localUserId(alice)}`,
+          ]);
           assert.deepEqual(
             (await list(alice)).map((row) => row.id),
             [personal.id],
           );
           const [bobSpace] = await list(bob);
-          assert.equal(bobSpace?.personalOwnerId, bob);
+          assert.equal(bobSpace?.personalOwnerId, localUserId(bob));
           assert.notEqual(bobSpace?.id, personal.id);
           await call("GET", `/documents/${document.id}`, undefined, bob, 404);
           await call("POST", "/documents/", { workspaceId: personal.id }, bob, 404);
@@ -249,7 +281,7 @@ test(
         )
       ).json<{ id: string; rootCatalogId: string }>();
       for (const role of accessRoles)
-        await call("PUT", `/knowledge/workspaces/${space.id}/members/${role}`, {
+        await call("PUT", `/knowledge/workspaces/${space.id}/members/${localUserId(role)}`, {
           role,
           displayName: role,
         });
@@ -263,6 +295,7 @@ test(
         )
       ).json<{ id: string; metadataRevision: number }>();
       const path = `/documents/${doc.id}`;
+      await call("PUT", `${path}/acl/2147483648`, { role: "viewer" }, "owner", 400);
       await t.test(
         "workspace and catalog receipts replay safely across operation, actor and tenant scopes",
         async () => {
@@ -309,7 +342,9 @@ test(
               201,
             )
           ).json<{ id: string; metadataRevision: number }>();
-          await call("PUT", `/documents/${source.id}/acl/guest`, { actions: ["read"] });
+          await call("PUT", `/documents/${source.id}/acl/${localUserId("guest")}`, {
+            actions: ["read"],
+          });
           await call("POST", `/documents/${source.id}/copy`, {}, "guest", 404);
           const destination = (
             await call(
@@ -334,7 +369,9 @@ test(
             })
           ).json<{ token: string; preservedDirectSubjectCount: number }>();
           assert.equal(preview.preservedDirectSubjectCount, 1);
-          await call("PUT", `/documents/${source.id}/acl/guest`, { actions: ["read", "comment"] });
+          await call("PUT", `/documents/${source.id}/acl/${localUserId("guest")}`, {
+            actions: ["read", "comment"],
+          });
           await call(
             "PATCH",
             `/knowledge/documents/${source.id}/location`,
@@ -465,7 +502,7 @@ test(
             try {
               await blocker.query("begin");
               await blocker.query(
-                "select pg_advisory_xact_lock(hashtextextended('knowledge-tree:test',718268))",
+                "select pg_advisory_xact_lock(hashtextextended('knowledge-tree',718268))",
               );
               const revoke = call("DELETE", `${path}/shares/${link.id}`, undefined, "owner", 204);
               await waitForBlocked(1);
@@ -484,9 +521,9 @@ test(
               ).json<{ id: string; metadataRevision: number }>();
               await blocker.query("begin");
               await blocker.query(
-                "select pg_advisory_xact_lock(hashtextextended('knowledge-tree:test',718268))",
+                "select pg_advisory_xact_lock(hashtextextended('knowledge-tree',718268))",
               );
-              const removal = workspaceService.removeMember(owner, space.id, "editor");
+              const removal = workspaceService.removeMember(owner, space.id, localUserId("editor"));
               await waitForBlocked(1);
               const write = call(
                 "PATCH",
@@ -499,10 +536,14 @@ test(
               await blocker.query("commit");
               await Promise.all([removal, write]);
               assert.equal((await documentService.get(owner, editable.id)).title, "并发成员撤权");
-              await call("PUT", `/knowledge/workspaces/${space.id}/members/editor`, {
-                role: "editor",
-                displayName: "editor",
-              });
+              await call(
+                "PUT",
+                `/knowledge/workspaces/${space.id}/members/${localUserId("editor")}`,
+                {
+                  role: "editor",
+                  displayName: "editor",
+                },
+              );
             } finally {
               await blocker.query("rollback");
               blocker.release();
@@ -557,8 +598,12 @@ test(
               ).json<{ document: { id: string; generationId: string } }>();
               const created = imported.document;
               assert.ok(created, JSON.stringify(imported));
-              await call("PUT", `/documents/${created.id}/acl/guest`, { role: "editor" });
-              await call("PUT", `/documents/${created.id}/acl/viewer`, { role: "viewer" });
+              await call("PUT", `/documents/${created.id}/acl/${localUserId("guest")}`, {
+                role: "editor",
+              });
+              await call("PUT", `/documents/${created.id}/acl/${localUserId("viewer")}`, {
+                role: "viewer",
+              });
               const seq = async () => (await documentService.get(owner, created.id)).durableSeq;
               const connect = async (identity: string) => {
                 const ticket = (
@@ -612,16 +657,15 @@ test(
               const text = paragraph.get(0) as Y.XmlText;
               text.insert(text.length, " 合法追加");
               const deadline = Date.now() + 8000;
-              while ((await seq()) <= initialSeq && Date.now() < deadline)
+              while (((await seq()) <= initialSeq || receipts === 0) && Date.now() < deadline)
                 await new Promise((resolve) => setTimeout(resolve, 25));
               assert.ok((await seq()) > initialSeq);
-              await new Promise((resolve) => setTimeout(resolve, 100));
-              assert.ok(receipts > 0);
+              assert.ok(receipts > 0, "A committed write must deliver a durable acknowledgement");
               // Defer the local disconnect so the worker must close the still-open connection.
               const deferredRevocation = createDocumentService(db, config, {
                 revokeDocumentSessions: () => {},
               });
-              await deferredRevocation.removeAcl(owner, created.id, "guest");
+              await deferredRevocation.removeAcl(owner, created.id, localUserId("guest"));
               const before = await seq();
               let rejectedHash = "";
               writer.doc.once("update", (update: Uint8Array) => {
@@ -688,7 +732,7 @@ test(
           ).json<{ id: string }>();
           await call("POST", `/shares/${edit.id}/join`, undefined, "guest");
           await call("POST", `/shares/${read.id}/join`, undefined, "guest");
-          await call("PUT", `${sourcePath}/acl/guest`, { actions: ["read"] });
+          await call("PUT", `${sourcePath}/acl/${localUserId("guest")}`, { actions: ["read"] });
           assert.equal(
             (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             true,
@@ -707,7 +751,13 @@ test(
             })
             .where(eq(schema.documentShares.id, read.id));
           assert.ok(await documentService.get(principals.get("guest")!, created.id));
-          await call("DELETE", `${sourcePath}/acl/guest`, undefined, "owner", 204);
+          await call(
+            "DELETE",
+            `${sourcePath}/acl/${localUserId("guest")}`,
+            undefined,
+            "owner",
+            204,
+          );
           await assert.rejects(documentService.get(principals.get("guest")!, created.id), {
             code: "NOT_FOUND",
           });
@@ -726,7 +776,13 @@ test(
             (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             true,
           );
-          await call("DELETE", `${sourcePath}/acl/guest`, undefined, "owner", 204);
+          await call(
+            "DELETE",
+            `${sourcePath}/acl/${localUserId("guest")}`,
+            undefined,
+            "owner",
+            204,
+          );
           const delegated = (
             await call(
               "POST",
@@ -737,7 +793,9 @@ test(
             )
           ).json<{ id: string }>();
           await call("POST", `/shares/${delegated.id}/join`, undefined, "guest");
-          await call("PUT", `${sourcePath}/acl/guest`, { actions: ["read", "share"] });
+          await call("PUT", `${sourcePath}/acl/${localUserId("guest")}`, {
+            actions: ["read", "share"],
+          });
           await call(
             "POST",
             `${sourcePath}/shares`,
@@ -745,7 +803,7 @@ test(
             "guest",
             404,
           );
-          await call("PUT", `/knowledge/workspaces/${space.id}/members/admin`, {
+          await call("PUT", `/knowledge/workspaces/${space.id}/members/${localUserId("admin")}`, {
             role: "viewer",
             displayName: "admin",
           });
@@ -753,11 +811,17 @@ test(
             (await documentService.get(principals.get("guest")!, created.id)).canWrite,
             false,
           );
-          await call("PUT", `/knowledge/workspaces/${space.id}/members/admin`, {
+          await call("PUT", `/knowledge/workspaces/${space.id}/members/${localUserId("admin")}`, {
             role: "admin",
             displayName: "admin",
           });
-          await call("DELETE", `${sourcePath}/acl/guest`, undefined, "owner", 204);
+          await call(
+            "DELETE",
+            `${sourcePath}/acl/${localUserId("guest")}`,
+            undefined,
+            "owner",
+            204,
+          );
         },
       );
       await t.test(
@@ -772,7 +836,7 @@ test(
               201,
             )
           ).json<{ id: string; authorizationRevision: number }>();
-          await call("PUT", `/knowledge/workspaces/${scope.id}/members/admin`, {
+          await call("PUT", `/knowledge/workspaces/${scope.id}/members/${localUserId("admin")}`, {
             role: "editor",
             displayName: "admin",
           });
@@ -785,7 +849,9 @@ test(
               201,
             )
           ).json<{ id: string; metadataRevision: number }>();
-          await call("PUT", `/documents/${privateDoc.id}/acl/guest`, { role: "admin" });
+          await call("PUT", `/documents/${privateDoc.id}/acl/${localUserId("guest")}`, {
+            role: "admin",
+          });
           await call("PATCH", `/documents/${privateDoc.id}/access`, {
             accessMode: "restricted",
             metadataRevision: privateDoc.metadataRevision,
@@ -811,20 +877,20 @@ test(
           await call(
             "POST",
             `/knowledge/workspaces/${scope.id}/ownership`,
-            { identityId: "admin", revision: scope.authorizationRevision },
+            { userId: localUserId("admin"), revision: scope.authorizationRevision },
             "owner",
             409,
           );
           await call("POST", `/knowledge/workspaces/${scope.id}/ownership`, {
-            identityId: "admin",
+            userId: localUserId("admin"),
             revision: (await state()).revision,
           });
           const stored = (await workspaceService.listWorkspaces(principals.get("admin")!)).find(
             (workspace) => workspace.id === scope.id,
           );
           assert.ok(stored);
-          assert.equal(stored.createdBy, "owner");
-          assert.equal(stored.ownerIdentityId, "admin");
+          assert.equal(stored.createdBy, localUserId("owner"));
+          assert.equal(stored.ownerUserId, localUserId("admin"));
           await call(
             "PUT",
             `/knowledge/workspaces/${scope.id}/permissions/document/editor`,
@@ -914,7 +980,7 @@ test(
               201,
             )
           ).json<{ id: string }>();
-          await call("PUT", `${path}/acl/guest`, { actions: ["read"] });
+          await call("PUT", `${path}/acl/${localUserId("guest")}`, { actions: ["read"] });
           const expiresAt = new Date(Date.now() + 2500);
           const share = (
             await call(
@@ -954,10 +1020,10 @@ test(
               code: "NOT_FOUND",
             });
             const acl = (await call("GET", `/documents/${created.id}/acl`)).json<
-              { identityId: string }[]
+              { userId: number }[]
             >();
             assert.equal(
-              acl.some((entry) => entry.identityId === "guest"),
+              acl.some((entry) => entry.userId === localUserId("guest")),
               false,
             );
             const after = (await call("GET", "/knowledge/authorization-state", undefined, "guest"))
@@ -968,7 +1034,7 @@ test(
             assert.equal(after.nextExpiryAt, null);
           } finally {
             await worker.stop();
-            await call("DELETE", `${path}/acl/guest`, undefined, "owner", 204);
+            await call("DELETE", `${path}/acl/${localUserId("guest")}`, undefined, "owner", 204);
           }
         },
       );
@@ -990,12 +1056,12 @@ test(
           await first.start();
           await second.start();
           try {
-            await call("PUT", `${path}/acl/guest`, { role: "viewer" });
+            await call("PUT", `${path}/acl/${localUserId("guest")}`, { role: "viewer" });
             await first.poll();
             await second.poll();
             assert.ok(a.includes(doc.id));
             assert.ok(b.includes(doc.id));
-            await call("DELETE", `${path}/acl/guest`, undefined, "owner", 204);
+            await call("DELETE", `${path}/acl/${localUserId("guest")}`, undefined, "owner", 204);
             const doomed = (
               await call(
                 "POST",
@@ -1075,7 +1141,9 @@ test(
             "owner",
             201,
           );
-          await call("PUT", `/documents/${shared.id}/acl/guest`, { role: "viewer" });
+          await call("PUT", `/documents/${shared.id}/acl/${localUserId("guest")}`, {
+            role: "viewer",
+          });
           await call("GET", `/documents/${shared.id}`, undefined, "guest");
           await call("PUT", `/documents/${shared.id}/favorite`, undefined, "guest", 204);
           const spaces = (await call("GET", "/knowledge/workspaces", undefined, "guest")).json<
@@ -1148,7 +1216,13 @@ test(
             [privateSpace.rootCatalogId, folder.id],
           );
           assert.equal(ownerLocation.workspaceName, "保密个人空间");
-          await call("DELETE", `/documents/${shared.id}/acl/guest`, undefined, "owner", 204);
+          await call(
+            "DELETE",
+            `/documents/${shared.id}/acl/${localUserId("guest")}`,
+            undefined,
+            "owner",
+            204,
+          );
           for (const view of ["all", "recent", "favorites"])
             assert.deepEqual(
               (
@@ -1178,7 +1252,7 @@ test(
           assert.equal(created.canManage, false);
           assert.equal(created.canWrite, true);
           const createdPath = `/documents/${created.id}`;
-          await call("PUT", `/knowledge/workspaces/${space.id}/members/editor`, {
+          await call("PUT", `/knowledge/workspaces/${space.id}/members/${localUserId("editor")}`, {
             role: "viewer",
             displayName: "editor",
           });
@@ -1187,16 +1261,22 @@ test(
               .canWrite,
             false,
           );
-          await call("PUT", `${createdPath}/acl/editor`, { actions: ["read"] });
+          await call("PUT", `${createdPath}/acl/${localUserId("editor")}`, { actions: ["read"] });
           await call(
             "DELETE",
-            `/knowledge/workspaces/${space.id}/members/editor`,
+            `/knowledge/workspaces/${space.id}/members/${localUserId("editor")}`,
             undefined,
             "owner",
             204,
           );
           await call("GET", createdPath, undefined, "editor");
-          await call("DELETE", `${createdPath}/acl/editor`, undefined, "owner", 204);
+          await call(
+            "DELETE",
+            `${createdPath}/acl/${localUserId("editor")}`,
+            undefined,
+            "owner",
+            204,
+          );
           for (const suffix of ["", "/content", "/versions", "/comments"])
             await call("GET", `${createdPath}${suffix}`, undefined, "editor", 404);
           await call("GET", `/knowledge/documents/${created.id}/locate`, undefined, "editor", 404);
@@ -1215,7 +1295,7 @@ test(
               false,
             );
           }
-          await call("PUT", `/knowledge/workspaces/${space.id}/members/editor`, {
+          await call("PUT", `/knowledge/workspaces/${space.id}/members/${localUserId("editor")}`, {
             role: "editor",
             displayName: "editor",
           });
@@ -1246,21 +1326,44 @@ test(
               .metadataRevision,
             created.metadataRevision,
           );
-          await call("PUT", `${restrictedPath}/acl/guest`, { role: "admin" });
+          await call("PUT", `${restrictedPath}/acl/${localUserId("guest")}`, { role: "admin" });
           await call("PATCH", `${restrictedPath}/access`, {
             accessMode: "restricted",
             metadataRevision: created.metadataRevision,
           });
           await call("GET", restrictedPath, undefined, "owner", 404);
-          await call("DELETE", `${restrictedPath}/acl/guest`, undefined, "guest", 409);
-          await call("PUT", `${restrictedPath}/acl/guest`, { role: "viewer" }, "guest", 409);
+          await call(
+            "DELETE",
+            `${restrictedPath}/acl/${localUserId("guest")}`,
+            undefined,
+            "guest",
+            409,
+          );
+          await call(
+            "PUT",
+            `${restrictedPath}/acl/${localUserId("guest")}`,
+            { role: "viewer" },
+            "guest",
+            409,
+          );
           assert.equal(
             (await call("GET", restrictedPath, undefined, "guest")).json<{ canManage: boolean }>()
               .canManage,
             true,
           );
-          await call("PUT", `${restrictedPath}/acl/admin`, { role: "admin" }, "guest");
-          await call("DELETE", `${restrictedPath}/acl/guest`, undefined, "guest", 204);
+          await call(
+            "PUT",
+            `${restrictedPath}/acl/${localUserId("admin")}`,
+            { role: "admin" },
+            "guest",
+          );
+          await call(
+            "DELETE",
+            `${restrictedPath}/acl/${localUserId("guest")}`,
+            undefined,
+            "guest",
+            204,
+          );
           await call("GET", restrictedPath, undefined, "guest", 404);
           await call("GET", restrictedPath, undefined, "admin");
           await call(
@@ -1281,10 +1384,10 @@ test(
         "share delegation is bounded, upgrades viewers, and stops when the grantor loses authority",
         async () => {
           const expiresAt = new Date(Date.now() + 3600000).toISOString();
-          await call("PUT", `${path}/acl/guest`, { actions: ["share"] });
+          await call("PUT", `${path}/acl/${localUserId("guest")}`, { actions: ["share"] });
           await call("POST", `${path}/shares`, { permission: "read", expiresAt }, "guest", 404);
           await call("POST", `${path}/shares`, { permission: "edit", expiresAt }, "guest", 404);
-          await call("PUT", `${path}/acl/guest`, { actions: ["read", "share"] });
+          await call("PUT", `${path}/acl/${localUserId("guest")}`, { actions: ["read", "share"] });
           await call("POST", `${path}/shares`, { permission: "edit", expiresAt }, "guest", 404);
           const readLink = (
             await call("POST", `${path}/shares`, { permission: "read", expiresAt }, "guest", 201)
@@ -1299,7 +1402,9 @@ test(
             (await documentService.get(principals.get("guest")!, doc.id)).canWrite,
             false,
           );
-          await call("PUT", `${path}/acl/guest`, { actions: ["read", "share", "write"] });
+          await call("PUT", `${path}/acl/${localUserId("guest")}`, {
+            actions: ["read", "share", "write"],
+          });
           const editLink = (
             await call("POST", `${path}/shares`, { permission: "edit", expiresAt }, "guest", 201)
           ).json<{ id: string }>();
@@ -1309,7 +1414,6 @@ test(
             "active",
           );
           await call("GET", `${publicPath}/content`, undefined, "");
-          await call("POST", `/shares/${editLink.id}/join`, undefined, "other", 404);
           assert.equal(
             (await call("POST", `/shares/${editLink.id}/join`, undefined, "viewer")).json<{
               joined: boolean;
@@ -1331,7 +1435,7 @@ test(
             (row) => row.id === editLink.id,
           );
           assert.equal(share?.joinCount, 1);
-          await call("PUT", `${path}/acl/guest`, { actions: ["read", "share"] });
+          await call("PUT", `${path}/acl/${localUserId("guest")}`, { actions: ["read", "share"] });
           assert.equal(
             (await call("GET", publicPath, undefined, "")).json<{ state: string }>().state,
             "unknown",
@@ -1345,8 +1449,8 @@ test(
           );
           await call("DELETE", `${path}/shares/${editLink.id}`, undefined, "owner", 204);
           await call("DELETE", `${path}/shares/${editLink.id}`, undefined, "owner", 204);
-          await call("DELETE", `${path}/acl/viewer`, undefined, "owner", 204);
-          await call("DELETE", `${path}/acl/guest`, undefined, "owner", 204);
+          await call("DELETE", `${path}/acl/${localUserId("viewer")}`, undefined, "owner", 204);
+          await call("DELETE", `${path}/acl/${localUserId("guest")}`, undefined, "owner", 204);
           const revokedLink = (
             await call("POST", `${path}/shares`, { permission: "read", expiresAt }, "owner", 201)
           ).json<{ id: string }>();
@@ -1453,7 +1557,7 @@ test(
       }>();
       assert.equal(adminTree.documents[0]?.canManage, true);
       assert.equal(adminTree.documents[0]?.canMove, true);
-      await call("PUT", `${path}/acl/guest`, { role: "editor" });
+      await call("PUT", `${path}/acl/${localUserId("guest")}`, { role: "editor" });
       const sharedSpaces = (await call("GET", "/knowledge/workspaces", undefined, "guest")).json<
         { id: string; canManage: boolean }[]
       >();
@@ -1466,9 +1570,9 @@ test(
         true,
       );
       const listAcl = (await call("GET", `${path}/acl`)).json<
-        { identityId: string; role?: string; actions: string[] }[]
+        { userId: number; role?: string; actions: string[] }[]
       >();
-      assert.equal(listAcl.find((r) => r.identityId === "guest")?.role, "editor");
+      assert.equal(listAcl.find((r) => r.userId === localUserId("guest"))?.role, "editor");
       await call(
         "PUT",
         `/knowledge/workspaces/${space.id}/permissions/document/editor`,
@@ -1492,12 +1596,12 @@ test(
         (await call("GET", path, undefined, "guest")).json<{ canWrite: boolean }>().canWrite,
         false,
       );
-      await call("PUT", `${path}/acl/guest`, { actions: ["write"] });
+      await call("PUT", `${path}/acl/${localUserId("guest")}`, { actions: ["write"] });
       assert.equal(
         (await call("GET", path, undefined, "guest")).json<{ canWrite: boolean }>().canWrite,
         true,
       );
-      await call("PUT", `${path}/acl/guest`, { actions: ["move"] });
+      await call("PUT", `${path}/acl/${localUserId("guest")}`, { actions: ["move"] });
       assert.equal(
         (await call("GET", path, undefined, "guest")).json<{
           canMove: boolean;
@@ -1506,7 +1610,7 @@ test(
         true,
       );
       assert.equal((await documentService.get(principals.get("guest")!, doc.id)).canWrite, false);
-      await call("PUT", `${path}/acl/guest`, { role: "admin" });
+      await call("PUT", `${path}/acl/${localUserId("guest")}`, { role: "admin" });
       await call(
         "PATCH",
         `${path}/access`,

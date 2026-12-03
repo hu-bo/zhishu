@@ -1,6 +1,6 @@
-import type { Principal } from "./identity.types.js";
+import type { AuthenticatedIdentity } from "./identity.types.js";
 
-export type MockPrincipal = Principal & {
+export type MockPrincipal = AuthenticatedIdentity & {
   /**
    * Declared role on the auto-created default workspace ("团队知识库").
    * Seeded idempotently on mock login so switching identities produces
@@ -14,7 +14,6 @@ export type MockPrincipal = Principal & {
 export const mockUsers: readonly MockPrincipal[] = Object.freeze([
   Object.freeze({
     identityId: "mock-user-001",
-    tenantId: "local",
     username: "mock-user",
     displayName: "Mock 测试用户",
     email: "mock-user@example.test",
@@ -24,7 +23,6 @@ export const mockUsers: readonly MockPrincipal[] = Object.freeze([
   }),
   Object.freeze({
     identityId: "mock-admin-001",
-    tenantId: "local",
     username: "mock-admin",
     displayName: "陈序",
     email: "mock-admin@example.test",
@@ -34,7 +32,6 @@ export const mockUsers: readonly MockPrincipal[] = Object.freeze([
   }),
   Object.freeze({
     identityId: "mock-editor-001",
-    tenantId: "local",
     username: "mock-editor",
     displayName: "江予",
     email: "mock-editor@example.test",
@@ -44,7 +41,6 @@ export const mockUsers: readonly MockPrincipal[] = Object.freeze([
   }),
   Object.freeze({
     identityId: "mock-viewer-001",
-    tenantId: "local",
     username: "mock-viewer",
     displayName: "苏棠",
     email: "mock-viewer@example.test",
@@ -54,7 +50,6 @@ export const mockUsers: readonly MockPrincipal[] = Object.freeze([
   }),
   Object.freeze({
     identityId: "mock-guest-001",
-    tenantId: "local",
     username: "mock-guest",
     displayName: "访客",
     email: "mock-guest@example.test",
@@ -65,7 +60,7 @@ export const mockUsers: readonly MockPrincipal[] = Object.freeze([
 
 export const mockUser: MockPrincipal = mockUsers[0];
 
-export function getMockUser(userId: string | undefined): MockPrincipal | undefined {
-  if (!userId) return mockUser;
-  return mockUsers.find((user) => user.identityId === userId);
+export function getMockUser(identityId: string | undefined): MockPrincipal | undefined {
+  if (!identityId) return mockUser;
+  return mockUsers.find((user) => user.identityId === identityId);
 }

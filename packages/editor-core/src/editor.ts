@@ -1745,7 +1745,9 @@ export class EditorController {
       !selection.empty ||
       !selection.$from.parent.inlineContent ||
       selection.$from.parent.type.name === "codeBlock" ||
-      !/^[A-Za-z0-9._:@-]{1,256}$/.test(member.identityId) ||
+      !Number.isSafeInteger(member.userId) ||
+      member.userId <= 0 ||
+      member.userId > 2147483647 ||
       !member.label.trim() ||
       member.label.length > 80
     )

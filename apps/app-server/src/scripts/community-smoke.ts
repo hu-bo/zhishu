@@ -1,3 +1,4 @@
+import { rememberIdentities } from "../modules/identity/identity-directory.js";
 import {
   CURRENT_DOCUMENT_SCHEMA_VERSION,
   CALLOUT_DOCUMENT_SCHEMA_VERSION,
@@ -17,12 +18,11 @@ import { AssetRepository } from "../modules/assets/asset.repository.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { initializeTestSchema } from "../../database/test-schema.js";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
-import { createDatabase, createPool } from "../../database/index.js";
+import { createPool } from "../../database/index.js";
 import {
-  assets,
   documents,
   documentGenerations,
   workspaceInvitations,
@@ -40,7 +40,7 @@ const mentionFixture: DocumentContent = {
     {
       type: "paragraph",
       attrs: { blockId: "block_mention_fixture" },
-      content: [{ type: "mention", attrs: { identityId: "viewer", label: "林小知" } }],
+      content: [{ type: "mention", attrs: { userId: 1, label: "林小知" } }],
     },
   ],
 };
@@ -78,25 +78,12 @@ assert.ok(process.env.DATABASE_URL, "DATABASE_URL must point to a disposable smo
 assert.match(new URL(process.env.DATABASE_URL).pathname, /(?:smoke|test|qa)/u);
 const pool = createPool({ connectionString: process.env.DATABASE_URL });
 try {
-  await migrate(createDatabase(pool), { migrationsFolder: "database/migrations" });
+  await initializeTestSchema((statement) => pool.query(statement));
 } finally {
   await pool.end();
 }
-const tenantId = `community-smoke-${randomUUID()}`;
-const identities = new Map<string, Principal>(
-  ["owner", "admin", "editor", "viewer", "guest", "guest2", "other"].map((id) => [
-    id,
-    {
-      identityId: id,
-      tenantId: id === "other" ? `${tenantId}-other` : tenantId,
-      username: id,
-      displayName: id === "viewer" ? "林小知" : id,
-      email: `${id}@example.test`,
-      active: true,
-      globalRoles: [],
-    },
-  ]),
-);
+
+const identities = new Map<string, Principal>();
 const revoked: string[] = [];
 const app = await buildApp(
   loadConfig({
@@ -117,6 +104,24 @@ const app = await buildApp(
     },
   },
 );
+const resolvedUsers = await rememberIdentities(
+  app.db,
+  ["owner", "admin", "editor", "viewer", "guest", "guest2", "other"].map((name) => ({
+    identityId: `smoke-${randomUUID()}/${name}`,
+    username: name,
+    displayName: name === "viewer" ? "林小知" : name,
+    email: `${name}@example.test`,
+    active: true,
+    globalRoles: [],
+  })),
+);
+for (const user of resolvedUsers) identities.set(user.username, user);
+const localUserId = (name: string): number => {
+  const user = identities.get(name);
+  if (!user) throw new Error(`Missing fixture user: ${name}`);
+  return user.userId;
+};
+
 let checks = 0;
 async function call(
   method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
@@ -158,34 +163,37 @@ try {
     await call("POST", "/knowledge/workspaces", { name: "个人", kind: "personal" }, 201)
   ).json<{ id: string; rootCatalogId: string }>();
   for (const role of ["admin", "editor", "viewer"])
-    await call("PUT", `/knowledge/workspaces/${team.id}/members/${role}`, {
+    await call("PUT", `/knowledge/workspaces/${team.id}/members/${localUserId(role)}`, {
       role,
       displayName: "untrusted name",
     });
   const members = (await call("GET", `/knowledge/workspaces/${team.id}/members`)).json<
-    { identityId: string; displayName: string; email: string }[]
+    { userId: number; displayName: string; email: string }[]
   >();
-  assert.equal(members.find((m) => m.identityId === "viewer")?.displayName, "林小知");
-  assert.equal(members.find((m) => m.identityId === "viewer")?.email, "viewer@example.test");
+  assert.equal(members.find((m) => m.userId === localUserId("viewer"))?.displayName, "林小知");
+  assert.equal(
+    members.find((m) => m.userId === localUserId("viewer"))?.email,
+    "viewer@example.test",
+  );
   await call("GET", `/knowledge/workspaces/${team.id}/members`, undefined, 404, "guest");
   await call(
     "PUT",
-    `/knowledge/workspaces/${team.id}/members/ghost`,
+    `/knowledge/workspaces/${team.id}/members/2147483647`,
     { role: "viewer", displayName: "ghost" },
     400,
   );
   await call(
     "PUT",
-    `/knowledge/workspaces/${personal.id}/members/viewer`,
+    `/knowledge/workspaces/${personal.id}/members/${localUserId("viewer")}`,
     { role: "viewer", displayName: "viewer" },
     400,
   );
   const directory = (await call("GET", "/auth/directory?q=viewer%40example.test")).json<
-    { identityId: string }[]
+    { userId: number }[]
   >();
   assert.deepEqual(
-    directory.map((i) => i.identityId),
-    ["viewer"],
+    directory.map((i) => i.userId),
+    [localUserId("viewer")],
   );
   assert.equal(
     (await call("GET", "/auth/directory?q=%E6%9E%97%E5%B0%8F%E7%9F%A5")).json<unknown[]>().length,
@@ -206,7 +214,7 @@ try {
     objectKey: `test/${randomUUID()}`,
     file: { fileName: "image.png", mediaType: "image/png", size: 1024 },
     maxBytes: 2048,
-    maxTenantBytes: 10_000_000,
+    maxTotalBytes: 10_000_000,
     expiresAt: new Date(Date.now() + 3600000),
   });
   assert.ok(asset, "Inherited editors can upload document assets");
@@ -257,7 +265,7 @@ try {
     { accessMode: "restricted", metadataRevision: head.metadataRevision - 1 },
     409,
   );
-  await call("PUT", `${path}/acl/owner`, { role: "admin" });
+  await call("PUT", `${path}/acl/${localUserId("owner")}`, { role: "admin" });
   await call("PATCH", `${path}/access`, {
     accessMode: "restricted",
     metadataRevision: head.metadataRevision,
@@ -278,15 +286,15 @@ try {
     )
   ).json<{ items: unknown[] }>();
   assert.equal(searchHidden.items.length, 0);
-  const acl = `${path}/acl/viewer`;
+  const acl = `${path}/acl/${localUserId("viewer")}`;
   await call("PUT", acl, { actions: ["read"] });
   const granted = (await call("GET", `${path}/acl`)).json<
-    { identityId: string; grantedAt: string }[]
+    { userId: number; grantedAt: string }[]
   >();
   assert.ok(granted[0]?.grantedAt);
   await call("PUT", acl, { actions: ["read", "comment"] });
   const changed = (await call("GET", `${path}/acl`)).json<
-    { identityId: string; grantedAt: string }[]
+    { userId: number; grantedAt: string }[]
   >();
   assert.equal(changed[0]?.grantedAt, granted[0]?.grantedAt);
   const countBefore = (await listNotifications("viewer")).items.length;
@@ -296,14 +304,14 @@ try {
   await call(
     "POST",
     `${path}/comments`,
-    { id: commentId, body: "评论 @owner", mentionIds: ["owner"] },
+    { id: commentId, body: "评论 @owner", mentionIds: [localUserId("owner")] },
     201,
     "viewer",
   );
   await call(
     "POST",
     `${path}/comments`,
-    { id: commentId, body: "评论 @owner", mentionIds: ["owner"] },
+    { id: commentId, body: "评论 @owner", mentionIds: [localUserId("owner")] },
     201,
     "viewer",
   );
@@ -314,7 +322,7 @@ try {
   await call(
     "POST",
     `${path}/comments`,
-    { id: randomUUID(), body: "不能提及无权限用户", mentionIds: ["guest"] },
+    { id: randomUUID(), body: "不能提及无权限用户", mentionIds: [localUserId("guest")] },
     400,
     "viewer",
   );
@@ -349,10 +357,9 @@ try {
   const updateHash = createHash("sha256").update(updateBytes).digest("hex");
   const repository = new DocumentRepository(app.db);
   await repository.persistUpdate({
-    tenantId,
     documentId: doc.id,
     generationId: doc.generationId,
-    subjectId: "editor",
+    subjectId: localUserId("editor"),
     updateHash,
     updateBytes,
     contentChanged: true,
@@ -367,10 +374,9 @@ try {
     const bytes = createCollaborationStateFromContent(body);
     const hash = createHash("sha256").update(bytes).digest("hex");
     const input = {
-      tenantId,
       documentId: doc.id,
       generationId: doc.generationId,
-      subjectId: "editor",
+      subjectId: localUserId("editor"),
       updateHash: hash,
       updateBytes: bytes,
       contentChanged: true,
@@ -388,7 +394,7 @@ try {
         attrs: { blockId: "block_body_mention" },
         content: [
           { type: "text", text: "正文审阅 " },
-          { type: "mention", attrs: { identityId: "viewer", label: "林小知" } },
+          { type: "mention", attrs: { userId: localUserId("viewer"), label: "林小知" } },
         ],
       },
     ],
@@ -408,7 +414,7 @@ try {
   twoBlocks.content.push({
     type: "paragraph",
     attrs: { blockId: "block_body_second" },
-    content: [{ type: "mention", attrs: { identityId: "viewer", label: "林小知" } }],
+    content: [{ type: "mention", attrs: { userId: localUserId("viewer"), label: "林小知" } }],
   });
   await assert.rejects(() =>
     saveBody(twoBlocks, async () => {
@@ -423,9 +429,9 @@ try {
     type: "paragraph",
     attrs: { blockId: "block_hidden_mentions" },
     content: [
-      { type: "mention", attrs: { identityId: "guest", label: "无权限" } },
-      { type: "mention", attrs: { identityId: "other", label: "其他租户" } },
-      { type: "mention", attrs: { identityId: "editor", label: "自己" } },
+      { type: "mention", attrs: { userId: localUserId("guest"), label: "无权限" } },
+      { type: "mention", attrs: { userId: localUserId("other"), label: "其他租户" } },
+      { type: "mention", attrs: { userId: localUserId("editor"), label: "自己" } },
     ],
   });
   await saveBody(invisible);
@@ -479,7 +485,12 @@ try {
   );
 
   revoked.length = 0;
-  await call("DELETE", `/knowledge/workspaces/${team.id}/members/editor`, undefined, 204);
+  await call(
+    "DELETE",
+    `/knowledge/workspaces/${team.id}/members/${localUserId("editor")}`,
+    undefined,
+    204,
+  );
   assert.ok(revoked.includes(doc.id));
   await call("GET", path, undefined, 404, "editor");
   await call("POST", session, {}, 404, "editor");
@@ -490,10 +501,9 @@ try {
   );
   await assert.rejects(() =>
     repository.persistUpdate({
-      tenantId,
       documentId: doc.id,
       generationId: doc.generationId,
-      subjectId: "editor",
+      subjectId: localUserId("editor"),
       updateHash,
       updateBytes,
       contentChanged: true,
@@ -502,7 +512,12 @@ try {
   );
   // Removing a member does not erase independent document grants.
   await call("PUT", acl, { actions: ["read"] });
-  await call("DELETE", `/knowledge/workspaces/${team.id}/members/viewer`, undefined, 204);
+  await call(
+    "DELETE",
+    `/knowledge/workspaces/${team.id}/members/${localUserId("viewer")}`,
+    undefined,
+    204,
+  );
   await call("GET", path, undefined, 200, "viewer");
   await call(
     "POST",
@@ -528,7 +543,7 @@ try {
   assert.equal(stored?.tokenHash, createHash("sha256").update(invite.token).digest("hex"));
   const listed = (await call("GET", invPath)).json<Record<string, unknown>[]>();
   assert.ok(listed.every((r) => !("token" in r) && !("tokenHash" in r)));
-  await call("POST", "/invitations/inspect", { token: invite.token }, 404, "other");
+  await call("POST", "/invitations/inspect", { token: invite.token }, 200, "other");
   await call("POST", "/invitations/accept", { token: invite.token }, 401, "");
   const race = await Promise.all(
     ["guest", "guest2"].map((identity) =>
@@ -544,7 +559,12 @@ try {
   const winner = race[0]?.statusCode === 200 ? "guest" : "guest2";
   await call("POST", "/invitations/accept", { token: invite.token }, 200, winner);
   await call("GET", path, undefined, 200, winner);
-  await call("DELETE", `/knowledge/workspaces/${team.id}/members/${winner}`, undefined, 204);
+  await call(
+    "DELETE",
+    `/knowledge/workspaces/${team.id}/members/${localUserId(winner)}`,
+    undefined,
+    204,
+  );
   await call("POST", "/invitations/accept", { token: invite.token }, 409, winner);
   const revokedInvite = (await call("POST", invPath, { role: "editor" }, 201)).json<{
     id: string;
@@ -562,7 +582,12 @@ try {
     .where(eq(workspaceInvitations.id, expiredInvite.id));
   await call("POST", "/invitations/accept", { token: expiredInvite.token }, 404, "guest");
   const adminInvite = (await call("POST", invPath, {}, 201, "admin")).json<{ token: string }>();
-  await call("DELETE", `/knowledge/workspaces/${team.id}/members/admin`, undefined, 204);
+  await call(
+    "DELETE",
+    `/knowledge/workspaces/${team.id}/members/${localUserId("admin")}`,
+    undefined,
+    204,
+  );
   await call("POST", "/invitations/accept", { token: adminInvite.token }, 404, "guest");
   // Notifications remain private, paginated, and safe after a document is gone.
   const notices = await listNotifications("viewer");
@@ -594,8 +619,7 @@ try {
   const legacyId = `doc_${randomUUID()}`;
   await app.db.insert(documents).values({
     id: legacyId,
-    tenantId,
-    createdBy: "owner",
+    createdBy: localUserId("owner"),
     title: "旧文档",
     workspaceId: team.id,
     catalogId: team.rootCatalogId,
@@ -603,30 +627,31 @@ try {
   const [legacy] = await app.db
     .select({ mode: documents.accessMode })
     .from(documents)
-    .where(and(eq(documents.tenantId, tenantId), eq(documents.id, legacyId)));
+    .where(and(eq(documents.id, legacyId)));
   assert.equal(legacy?.mode, "restricted");
   console.log(
     `Community smoke passed: ${checks} HTTP checks plus inheritance, persistence, invitation races, notification isolation, and migration assertions.`,
   );
 } finally {
-  await app.db.delete(assets).where(eq(assets.tenantId, tenantId));
-  await app.db.execute(
-    sql`delete from documents where tenant_id in (${tenantId}, ${tenantId + "-other"})`,
-  );
-  await app.db.execute(
-    sql`delete from catalogs where tenant_id in (${tenantId}, ${tenantId + "-other"})`,
-  );
-  await app.db.execute(
-    sql`delete from workspaces where tenant_id in (${tenantId}, ${tenantId + "-other"})`,
-  );
-  await app.db.execute(
-    sql`delete from notifications where tenant_id in (${tenantId}, ${tenantId + "-other"})`,
-  );
-  await app.db.execute(
-    sql`delete from identity_profiles where tenant_id in (${tenantId}, ${tenantId + "-other"})`,
-  );
-  await app.db.execute(
-    sql`delete from api_idempotency_records where tenant_id in (${tenantId}, ${tenantId + "-other"})`,
-  );
+  const userIds = resolvedUsers.map((user) => user.userId);
+  for (const [table, field] of [
+    ["assets", "created_by"],
+    ["documents", "created_by"],
+    ["knowledge_preset_installations", "user_id"],
+    ["catalogs", "created_by"],
+    ["workspaces", "created_by"],
+    ["notifications", "actor_id"],
+    ["document_audit_events", "actor_user_id"],
+    ["api_idempotency_records", "subject_id"],
+    ["authorization_events", "actor_id"],
+    ["identity_profiles", "id"],
+  ]) {
+    await app.db.execute(
+      sql`delete from ${sql.identifier(table!)} where ${sql.identifier(field!)} in (${sql.join(
+        userIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`,
+    );
+  }
   await app.close();
 }

@@ -13,7 +13,6 @@ export interface KnowledgeRetriever<Scope> {
   }): Promise<EvidenceBundle>;
 }
 const fields = [
-  "tenantId",
   "workspaceId",
   "documentId",
   "indexVersion",
@@ -27,7 +26,7 @@ const fields = [
 type Candidate = {
   pointId: string | number;
   score: number;
-  tenantId: string;
+
   workspaceId: string;
   documentId: string;
   indexVersion: string;
@@ -53,7 +52,6 @@ export function createKnowledgeRetriever<Scope>(options: {
     scope: Scope,
     signal: AbortSignal,
   ): Promise<{
-    tenantId: string;
     workspaceIds: readonly string[];
     documentIds?: readonly string[];
     readAclKeys: readonly string[];
@@ -103,7 +101,6 @@ export function createKnowledgeRetriever<Scope>(options: {
         throw new Error("INVALID_QUERY");
       const scope = await options.resolveScope(input.scope, signal);
       if (
-        !scope.tenantId ||
         !scope.workspaceIds.length ||
         !scope.readAclKeys.length ||
         input.contextTokenBudget === 0 ||
@@ -144,10 +141,9 @@ export function createKnowledgeRetriever<Scope>(options: {
           signal.throwIfAborted();
           if (++queryCalls > (options.maxQueryCalls ?? 128))
             throw new Error("RETRIEVAL_BUDGET_EXCEEDED");
-          // 下架与删除是物理删点（应用按 tenant/document 或废弃 indexVersion 删除），
+          // 下架与删除是物理删点（应用按 document 或废弃 indexVersion 删除），
           // 因此载荷不再携带可见性标记；正文是否可交付由服务端当前关系判定。
           const must: Schemas["Condition"][] = [
-            { key: "metadata.tenantId", match: { value: scope.tenantId } },
             { key: "metadata.workspaceId", match: { any: [...scope.workspaceIds] } },
             { key: "metadata.readAclKeys", match: { any: keys } },
             { key: "metadata.configFingerprint", match: { value: fingerprint } },
@@ -170,7 +166,6 @@ export function createKnowledgeRetriever<Scope>(options: {
               !m ||
               !fields.every((key) => typeof m[key] === "string") ||
               !Number.isFinite(point.score) ||
-              m.tenantId !== scope.tenantId ||
               !scope.workspaceIds.includes(String(m.workspaceId)) ||
               (scope.documentIds && !scope.documentIds.includes(String(m.documentId))) ||
               m.configFingerprint !== fingerprint

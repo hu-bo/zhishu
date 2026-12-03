@@ -97,7 +97,7 @@ export const catalogChildrenSchema = z
           icon: z.string().nullable(),
           position: z.number().int().nonnegative(),
           updatedAt: z.string().datetime(),
-          createdBy: z.string(),
+          createdBy: z.number().int().positive().max(2147483647),
           metadataRevision: z.number().int().positive(),
           canWrite: z.boolean(),
           canMove: z.boolean(),

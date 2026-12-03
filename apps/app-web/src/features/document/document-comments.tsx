@@ -52,7 +52,7 @@ export function DocumentComments({
       await createDocumentComment(documentId, {
         id: requestId,
         body,
-        mentionIds: mentions.map((m) => m.identityId),
+        mentionIds: mentions.map((m) => m.userId),
       });
       setBody('');
       setMentions([]);
@@ -163,15 +163,13 @@ export function DocumentComments({
                 <div className="flex flex-wrap gap-2">
                   {mentions.map((m) => (
                     <button
-                      key={m.identityId}
+                      key={m.userId}
                       type="button"
                       disabled={busy}
                       className="rounded-full bg-secondary px-2 py-1 text-xs"
                       aria-label={`取消提及 ${m.displayName}`}
                       onClick={() => {
-                        setMentions((old) =>
-                          old.filter((member) => member.identityId !== m.identityId),
-                        );
+                        setMentions((old) => old.filter((member) => member.userId !== m.userId));
                         setRequestId(crypto.randomUUID());
                       }}
                     >
@@ -187,7 +185,7 @@ export function DocumentComments({
                   disabled={busy}
                   label="@ 提及成员"
                   onChange={(member) => {
-                    if (member && !mentions.some((m) => m.identityId === member.identityId)) {
+                    if (member && !mentions.some((m) => m.userId === member.userId)) {
                       setMentions((old) => [...old, member]);
                       setBody(
                         (old) =>

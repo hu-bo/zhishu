@@ -14,73 +14,59 @@ export const WORKSPACE_MEMBER_LIMIT = 499;
 /** Enforce the member ceiling before granting a NEW membership; callers skip it for existing members. */
 export async function assertWorkspaceMemberCapacity(
   db: Executor,
-  tenantId: string,
   workspaceId: string,
 ): Promise<void> {
   const [count] = await db
     .select({ value: sql<number>`count(*)::int` })
     .from(resourceAcl)
-    .where(and(eq(resourceAcl.tenantId, tenantId), eq(resourceAcl.workspaceId, workspaceId)));
+    .where(and(eq(resourceAcl.workspaceId, workspaceId)));
   if ((count?.value ?? 0) >= WORKSPACE_MEMBER_LIMIT)
     throw new DomainError("RESOURCE_LIMIT", "空间成员数量已达上限");
 }
 
 export function workspaceRole(
-  workspace: Pick<typeof workspaces.$inferSelect, "kind" | "createdBy" | "ownerIdentityId">,
-  identityId: string,
+  workspace: Pick<typeof workspaces.$inferSelect, "kind" | "createdBy" | "ownerUserId">,
+  userId: number,
   memberRole?: "admin" | "editor" | "viewer" | null,
 ): "owner" | "admin" | "editor" | "viewer" {
-  if (workspace.kind === "personal") return workspace.createdBy === identityId ? "owner" : "viewer";
-  return workspace.ownerIdentityId === identityId ? "owner" : (memberRole ?? "viewer");
+  if (workspace.kind === "personal") return workspace.createdBy === userId ? "owner" : "viewer";
+  return workspace.ownerUserId === userId ? "owner" : (memberRole ?? "viewer");
 }
 
 // Only an actual member or owner participates in workspace inheritance.
 export async function workspaceAccess(
   db: Executor,
-  principal: Pick<Principal, "tenantId" | "identityId">,
+  principal: Pick<Principal, "userId">,
   workspaceId: string,
 ) {
   const [workspace] = await db
     .select()
     .from(workspaces)
-    .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)))
+    .where(and(eq(workspaces.id, workspaceId)))
     .limit(1);
   if (!workspace) throw new DomainError("NOT_FOUND", "空间不存在或无权访问");
   const [profile] = await db
     .select({ active: identityProfiles.active })
     .from(identityProfiles)
-    .where(
-      and(
-        eq(identityProfiles.tenantId, principal.tenantId),
-        eq(identityProfiles.identityId, principal.identityId),
-      ),
-    )
+    .where(and(eq(identityProfiles.id, principal.userId)))
     .limit(1);
-  const active = profile?.active !== false;
+  const active = profile?.active === true;
   const [member] = await db
     .select({ role: resourceAcl.role })
     .from(resourceAcl)
-    .where(
-      and(
-        eq(resourceAcl.tenantId, principal.tenantId),
-        eq(resourceAcl.workspaceId, workspaceId),
-        eq(resourceAcl.identityId, principal.identityId),
-      ),
-    )
+    .where(and(eq(resourceAcl.workspaceId, workspaceId), eq(resourceAcl.userId, principal.userId)))
     .limit(1);
   const role = workspaceRole(
     workspace,
-    principal.identityId,
+    principal.userId,
     accessRoles.find((role) => role === member?.role),
   );
   const isMember =
     active &&
     (workspace.kind === "personal"
-      ? workspace.createdBy === principal.identityId
-      : workspace.ownerIdentityId === principal.identityId || member !== undefined);
-  const engine = await policyEnforcer(
-    await loadPolicyOverrides(db, principal.tenantId, workspaceId),
-  );
+      ? workspace.createdBy === principal.userId
+      : workspace.ownerUserId === principal.userId || member !== undefined);
+  const engine = await policyEnforcer(await loadPolicyOverrides(db, workspaceId));
   return {
     workspace,
     role,
@@ -93,7 +79,7 @@ export async function workspaceAccess(
 
 export async function requireWorkspaceOrganizer(
   db: Executor,
-  principal: Pick<Principal, "tenantId" | "identityId">,
+  principal: Pick<Principal, "userId">,
   workspaceId: string,
 ) {
   const access = await workspaceAccess(db, principal, workspaceId);

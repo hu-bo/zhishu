@@ -49,38 +49,37 @@ export class WorkspaceService {
     );
     // Every workspace must expose a root catalog; backfill in bulk instead of per row.
     await this.db
-      .execute(sql`insert into catalogs (tenant_id, id, workspace_id, parent_id, name, position, created_by)
-      select w.tenant_id, 'cat_root_' || w.id, w.id, null, '根目录', 0, w.created_by from workspaces w
-      where w.tenant_id = ${principal.tenantId}
-        and not exists (select 1 from catalogs c where c.tenant_id = w.tenant_id and c.id = 'cat_root_' || w.id)
-      on conflict (tenant_id, id) do nothing`);
+      .execute(sql`insert into catalogs (id, workspace_id, parent_id, name, position, created_by)
+      select 'cat_root_' || w.id, w.id, null, '根目录', 0, w.created_by from workspaces w
+      where not exists (select 1 from catalogs c where c.id = 'cat_root_' || w.id)
+      on conflict (id) do nothing`);
     const rows = await this.db
       .select({
         id: workspaces.id,
         name: workspaces.name,
         kind: workspaces.kind,
         personalOwnerId: sql<
-          string | null
+          number | null
         >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
-        ownerIdentityId: workspaces.ownerIdentityId,
+        ownerUserId: workspaces.ownerUserId,
         authorizationRevision: workspaces.authorizationRevision,
         offlineCacheAllowed: workspaces.offlineCacheAllowed,
         icon: workspaces.icon,
         description: workspaces.description,
         createdBy: workspaces.createdBy,
         createdAt: workspaces.createdAt,
-        memberCount: sql<number>`case when ${workspaces.kind} = 'personal' then 1 else (select count(*)::int from resource_acl m where m.tenant_id = ${principal.tenantId} and m.workspace_id = workspaces.id) + case when ${workspaces.ownerIdentityId} is null then 0 else 1 end end`,
+        memberCount: sql<number>`case when ${workspaces.kind} = 'personal' then 1 else (select count(*)::int from resource_acl m where m.workspace_id = workspaces.id) + case when ${workspaces.ownerUserId} is null then 0 else 1 end end`,
         memberRole: sql<
           "admin" | "editor" | "viewer" | null
-        >`(select m.role from resource_acl m where m.tenant_id = ${principal.tenantId} and m.workspace_id = workspaces.id and m.identity_id = ${principal.identityId})`,
+        >`(select m.role from resource_acl m where m.workspace_id = workspaces.id and m.user_id = ${principal.userId})`,
         canManage: spaceActionSql(principal, "manage"),
         canOrganize: spaceActionSql(principal, "write"),
         rootCatalogId: sql<string>`'cat_root_' || ${workspaces.id}`,
         // Literal workspaces.id: an interpolated column would render bare and bind to the subquery alias.
-        documentCount: sql<number>`(select count(*)::int from ${documents} d where d.tenant_id = ${principal.tenantId} and d.workspace_id = workspaces.id and d.status = 'active' and ${documentActionSql(principal, "read", { id: sql`d.id`, tenantId: sql`d.tenant_id`, workspaceId: sql`d.workspace_id`, createdBy: sql`d.created_by`, accessMode: sql`d.access_mode` })})`,
+        documentCount: sql<number>`(select count(*)::int from ${documents} d where d.workspace_id = workspaces.id and d.status = 'active' and ${documentActionSql(principal, "read", { id: sql`d.id`, workspaceId: sql`d.workspace_id`, createdBy: sql`d.created_by`, accessMode: sql`d.access_mode` })})`,
       })
       .from(workspaces)
-      .where(and(eq(workspaces.tenantId, principal.tenantId), spaceActionSql(principal, "read")))
+      .where(and(spaceActionSql(principal, "read")))
       .orderBy(
         sql`${workspaces.id} = ${personalWorkspaceId} desc`,
         asc(workspaces.createdAt),
@@ -88,7 +87,7 @@ export class WorkspaceService {
       )
       .limit(WORKSPACE_LIMIT * 2);
     return rows.map(({ memberRole, createdAt, ...row }) => {
-      const role = workspaceRole(row, principal.identityId, memberRole);
+      const role = workspaceRole(row, principal.userId, memberRole);
       return {
         ...row,
         role,
@@ -103,20 +102,19 @@ export class WorkspaceService {
   ) {
     return this.db.transaction(async (tx) => {
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`workspace-quota:${principal.tenantId}`}, 718269))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`workspace-quota`}, 718269))`,
       );
       const receipt = idempotencyScope(principal, "workspaces.create", idempotencyKey, input);
       const replay = await loadIdempotencyReplay(tx, receipt, workspaceSchema);
       if (replay) return replay;
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const [count] = await tx
         .select({ count: sql<number>`count(*)::int` })
         .from(workspaces)
         .where(
           and(
-            eq(workspaces.tenantId, principal.tenantId),
             input.kind === "personal"
-              ? and(eq(workspaces.kind, "personal"), eq(workspaces.createdBy, principal.identityId))
+              ? and(eq(workspaces.kind, "personal"), eq(workspaces.createdBy, principal.userId))
               : ne(workspaces.kind, "personal"),
           ),
         );
@@ -127,22 +125,21 @@ export class WorkspaceService {
         .insert(workspaces)
         .values({
           id,
-          tenantId: principal.tenantId,
           name: input.name,
           kind: input.kind,
-          ownerIdentityId: principal.identityId,
+          ownerUserId: principal.userId,
           icon: input.icon ?? null,
           description: input.description,
-          createdBy: principal.identityId,
+          createdBy: principal.userId,
         })
         .returning({
           id: workspaces.id,
           name: workspaces.name,
           kind: workspaces.kind,
           personalOwnerId: sql<
-            string | null
+            number | null
           >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
-          ownerIdentityId: workspaces.ownerIdentityId,
+          ownerUserId: workspaces.ownerUserId,
           authorizationRevision: workspaces.authorizationRevision,
           offlineCacheAllowed: workspaces.offlineCacheAllowed,
           icon: workspaces.icon,
@@ -151,12 +148,7 @@ export class WorkspaceService {
           createdAt: workspaces.createdAt,
         });
       if (!row) throw new Error("Workspace insert returned no row");
-      const rootCatalogId = await ensureRootCatalog(
-        tx,
-        principal.tenantId,
-        id,
-        principal.identityId,
-      );
+      const rootCatalogId = await ensureRootCatalog(tx, id, principal.userId);
       const result = {
         ...row,
         createdAt: row.createdAt.toISOString(),
@@ -173,13 +165,13 @@ export class WorkspaceService {
   }
   async updateWorkspace(principal: Principal, workspaceId: string, input: UpdateWorkspaceInput) {
     await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const access = await workspaceAccess(tx, principal, workspaceId);
       if (!access.canManage) throw new DomainError("NOT_FOUND", "空间不存在或无管理权限");
       await tx
         .update(workspaces)
         .set(input)
-        .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)));
+        .where(and(eq(workspaces.id, workspaceId)));
     });
     const updated = (await this.listWorkspaces(principal)).find((row) => row.id === workspaceId);
     if (!updated) throw new DomainError("NOT_FOUND", "空间不存在");
@@ -190,57 +182,42 @@ export class WorkspaceService {
     if (!isMember) throw new DomainError("NOT_FOUND", "空间不存在或无权查看成员");
     const rows = await this.db
       .select({
-        identityId: resourceAcl.identityId,
-        displayName: sql<string>`coalesce(${identityProfiles.displayName}, ${resourceAcl.identityId})`,
+        userId: resourceAcl.userId,
+        displayName: sql<string>`coalesce(${identityProfiles.displayName}, ${resourceAcl.userId}::text)`,
         email: sql<string>`coalesce(${identityProfiles.email}, '')`,
         role: resourceAcl.role,
         createdAt: resourceAcl.createdAt,
       })
       .from(resourceAcl)
-      .leftJoin(
-        identityProfiles,
-        and(
-          eq(identityProfiles.tenantId, resourceAcl.tenantId),
-          eq(identityProfiles.identityId, resourceAcl.identityId),
-        ),
-      )
-      .where(
-        and(eq(resourceAcl.tenantId, principal.tenantId), eq(resourceAcl.workspaceId, workspaceId)),
-      )
-      .orderBy(asc(resourceAcl.createdAt), asc(resourceAcl.identityId))
+      .leftJoin(identityProfiles, and(eq(identityProfiles.id, resourceAcl.userId)))
+      .where(and(eq(resourceAcl.workspaceId, workspaceId)))
+      .orderBy(asc(resourceAcl.createdAt), asc(resourceAcl.userId))
       .limit(500);
     const [ownerProfile] = await this.db
       .select()
       .from(identityProfiles)
-      .where(
-        and(
-          eq(identityProfiles.tenantId, principal.tenantId),
-          eq(identityProfiles.identityId, workspace.ownerIdentityId ?? ""),
-        ),
-      )
+      .where(and(eq(identityProfiles.id, workspace.ownerUserId ?? 0)))
       .limit(1);
     const members = (
-      workspace.kind === "personal"
-        ? []
-        : rows.filter((r) => r.identityId !== workspace.ownerIdentityId)
+      workspace.kind === "personal" ? [] : rows.filter((r) => r.userId !== workspace.ownerUserId)
     ).map((row) => ({
-      identityId: row.identityId,
+      userId: row.userId,
       displayName: row.displayName,
       email: row.email,
       role: accessRoles.find((role) => role === row.role) ?? "viewer",
       createdAt: row.createdAt.toISOString(),
     }));
-    return workspace.kind !== "personal" && workspace.ownerIdentityId === null
+    return workspace.kind !== "personal" && workspace.ownerUserId === null
       ? members
       : [
           {
-            identityId: workspace.ownerIdentityId ?? "",
+            userId: workspace.ownerUserId ?? 0,
             displayName:
-              workspace.ownerIdentityId === principal.identityId
+              workspace.ownerUserId === principal.userId
                 ? principal.displayName
-                : (ownerProfile?.displayName ?? workspace.ownerIdentityId ?? ""),
+                : (ownerProfile?.displayName ?? String(workspace.ownerUserId)),
             email:
-              workspace.ownerIdentityId === principal.identityId
+              workspace.ownerUserId === principal.userId
                 ? principal.email
                 : (ownerProfile?.email ?? ""),
             role: "owner" as const,
@@ -252,127 +229,101 @@ export class WorkspaceService {
   async setMember(
     principal: Principal,
     workspaceId: string,
-    identityId: string,
+    userId: number,
     input: SetWorkspaceMemberInput,
   ) {
     const result = await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const access = await workspaceAccess(tx, principal, workspaceId);
       if (!access.canManage) throw new DomainError("NOT_FOUND", "空间不存在或无管理权限");
       if (access.workspace.kind === "personal")
         throw new DomainError("VALIDATION_ERROR", "个人空间不支持添加成员，请通过文档分享授权");
-      if (identityId === access.workspace.ownerIdentityId)
+      if (userId === access.workspace.ownerUserId)
         throw new DomainError("VALIDATION_ERROR", "空间所有者不能降级或移除");
       const [profile] = await tx
         .select()
         .from(identityProfiles)
-        .where(
-          and(
-            eq(identityProfiles.tenantId, principal.tenantId),
-            eq(identityProfiles.identityId, identityId),
-          ),
-        )
+        .where(and(eq(identityProfiles.id, userId)))
         .limit(1);
       if (!profile) throw new DomainError("VALIDATION_ERROR", "请选择同租户的真实成员");
       const memberInput = { role: input.role, updatedAt: new Date() };
       const [existing] = await tx
         .select()
         .from(resourceAcl)
-        .where(
-          and(
-            eq(resourceAcl.tenantId, principal.tenantId),
-            eq(resourceAcl.workspaceId, workspaceId),
-            eq(resourceAcl.identityId, identityId),
-          ),
-        )
+        .where(and(eq(resourceAcl.workspaceId, workspaceId), eq(resourceAcl.userId, userId)))
         .limit(1);
       if (access.role !== "owner" && (input.role === "admin" || existing?.role === "admin"))
         throw new DomainError("VALIDATION_ERROR", "只有空间所有者可以管理管理员");
-      if (!existing) await assertWorkspaceMemberCapacity(tx, principal.tenantId, workspaceId);
+      if (!existing) await assertWorkspaceMemberCapacity(tx, workspaceId);
       const [member] = await tx
         .insert(resourceAcl)
         .values({
-          tenantId: principal.tenantId,
           workspaceId,
-          identityId,
-          createdBy: principal.identityId,
+          userId,
+          createdBy: principal.userId,
           ...memberInput,
         })
         .onConflictDoUpdate({
-          target: [resourceAcl.tenantId, resourceAcl.workspaceId, resourceAcl.identityId],
+          target: [resourceAcl.workspaceId, resourceAcl.userId],
           set: memberInput,
         })
         .returning();
       if (!member) throw new Error("Member insert returned no row");
-      await requireWorkspaceDocumentManagers(tx, principal.tenantId, workspaceId);
+      await requireWorkspaceDocumentManagers(tx, workspaceId);
       if (!existing || existing.role !== input.role)
         await insertNotifications(tx, [
           {
-            tenantId: principal.tenantId,
-            actorId: principal.identityId,
-            recipientId: identityId,
+            actorId: principal.userId,
+            recipientId: userId,
             type: "permission",
-            eventKey: `membership:${workspaceId}:${identityId}:${input.role}`,
+            eventKey: `membership:${workspaceId}:${userId}:${input.role}`,
             workspaceId,
             message: existing ? "你的空间角色已更新" : "你已被添加到团队空间",
           },
         ]);
       return {
-        identityId,
+        userId,
         displayName: profile.displayName,
         email: profile.email,
         role: input.role,
         createdAt: member.createdAt.toISOString(),
       };
     });
-    await this.sessions.inherited(principal.tenantId, workspaceId, identityId);
+    await this.sessions.inherited(workspaceId, userId);
     return result;
   }
-  async removeMember(principal: Principal, workspaceId: string, identityId: string) {
+  async removeMember(principal: Principal, workspaceId: string, userId: number) {
     await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const access = await workspaceAccess(tx, principal, workspaceId);
       if (!access.canManage) throw new DomainError("NOT_FOUND", "空间不存在或无管理权限");
       if (access.workspace.kind === "personal")
         throw new DomainError("VALIDATION_ERROR", "个人空间不支持成员管理，请通过文档分享管理授权");
-      if (identityId === access.workspace.ownerIdentityId)
+      if (userId === access.workspace.ownerUserId)
         throw new DomainError("VALIDATION_ERROR", "空间所有者不能降级或移除");
       const [member] = await tx
         .select()
         .from(resourceAcl)
-        .where(
-          and(
-            eq(resourceAcl.tenantId, principal.tenantId),
-            eq(resourceAcl.workspaceId, workspaceId),
-            eq(resourceAcl.identityId, identityId),
-          ),
-        )
+        .where(and(eq(resourceAcl.workspaceId, workspaceId), eq(resourceAcl.userId, userId)))
         .limit(1);
       if (member?.role === "admin" && access.role !== "owner")
         throw new DomainError("VALIDATION_ERROR", "只有空间所有者可以管理管理员");
       if (member)
         await insertNotifications(tx, [
           {
-            tenantId: principal.tenantId,
-            actorId: principal.identityId,
-            recipientId: identityId,
+            actorId: principal.userId,
+            recipientId: userId,
             type: "permission",
-            eventKey: `membership-removed:${workspaceId}:${identityId}:${member.createdAt.getTime()}`,
+            eventKey: `membership-removed:${workspaceId}:${userId}:${member.createdAt.getTime()}`,
             workspaceId,
             message: "你已被移出团队空间，空间继承权限已撤销",
           },
         ]);
       await tx
         .delete(resourceAcl)
-        .where(
-          and(
-            eq(resourceAcl.tenantId, principal.tenantId),
-            eq(resourceAcl.workspaceId, workspaceId),
-            eq(resourceAcl.identityId, identityId),
-          ),
-        );
-      await requireWorkspaceDocumentManagers(tx, principal.tenantId, workspaceId);
+        .where(and(eq(resourceAcl.workspaceId, workspaceId), eq(resourceAcl.userId, userId)));
+      await requireWorkspaceDocumentManagers(tx, workspaceId);
     });
-    await this.sessions.inherited(principal.tenantId, workspaceId, identityId);
+    await this.sessions.inherited(workspaceId, userId);
   }
 }

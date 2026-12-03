@@ -7,6 +7,7 @@ import {
   CALLOUT_DOCUMENT_SCHEMA_VERSION,
   MENTION_DOCUMENT_SCHEMA_VERSION,
   MATHEMATICS_DOCUMENT_SCHEMA_VERSION,
+  LOCAL_USER_DOCUMENT_SCHEMA_VERSION,
   LEGACY_DOCUMENT_SCHEMA_VERSION,
   SUPPORTED_DOCUMENT_SCHEMA_VERSIONS,
   TABLE_DOCUMENT_SCHEMA_VERSION,
@@ -17,11 +18,7 @@ import {
   validateDocumentContentForSchemaVersion,
 } from "@zhishu/document-contracts";
 import type { ContentMigration, ContentValidationResult } from "@zhishu/document-contracts";
-import {
-  COLLABORATION_SESSION_TTL_SECONDS,
-  TENANT_MAX_DOCUMENTS,
-  type AppConfig,
-} from "../../config.js";
+import { COLLABORATION_SESSION_TTL_SECONDS, MAX_DOCUMENTS, type AppConfig } from "../../config.js";
 import { DocumentRepository } from "./document.repository.js";
 import { documentRoutes } from "./document.routes.js";
 import { DocumentService } from "./document.service.js";
@@ -37,6 +34,13 @@ import { documentCommunityRoutes } from "./document-community.routes.js";
 export const currentSchemaVersion = CURRENT_DOCUMENT_SCHEMA_VERSION;
 export { AiDocumentAccess } from "./ai-document-access.js";
 const contentMigrations: readonly ContentMigration[] = [
+  {
+    id: "document-schema-v7-to-v8-local-users",
+    summary: "Use local numeric user IDs for member mentions.",
+    fromSchemaVersion: MATHEMATICS_DOCUMENT_SCHEMA_VERSION,
+    toSchemaVersion: LOCAL_USER_DOCUMENT_SCHEMA_VERSION,
+    migrate: (content) => content,
+  },
   {
     id: "document-schema-v6-to-v7-mathematics",
     summary: "Preserve content while enabling LaTeX formulas.",
@@ -111,7 +115,7 @@ export function createDocumentService(
       execute: executeContentMigration,
       validateSource: validateMigrationSource,
     },
-    TENANT_MAX_DOCUMENTS,
+    MAX_DOCUMENTS,
   );
 }
 

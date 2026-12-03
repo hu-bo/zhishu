@@ -26,9 +26,9 @@ export function createMentionExtension() {
     },
     addAttributes() {
       return {
-        identityId: {
+        userId: {
           default: null,
-          parseHTML: (element) => element.getAttribute("data-mention-id"),
+          parseHTML: (element) => Number(element.getAttribute("data-mention-id")),
         },
         label: {
           default: null,
@@ -41,9 +41,11 @@ export function createMentionExtension() {
         {
           tag: "span[data-mention-id][data-mention-label]",
           getAttrs: (element) => {
-            const identity = element.getAttribute("data-mention-id") ?? "";
+            const userId = Number(element.getAttribute("data-mention-id"));
             const label = element.getAttribute("data-mention-label") ?? "";
-            return /^[A-Za-z0-9._:@-]{1,256}$/.test(identity) &&
+            return Number.isSafeInteger(userId) &&
+              userId > 0 &&
+              userId <= 2147483647 &&
               label.trim().length > 0 &&
               label.length <= 80
               ? null
@@ -54,13 +56,13 @@ export function createMentionExtension() {
     },
     renderHTML({ node }) {
       const label = String(node.attrs.label ?? "成员");
-      const identityId = String(node.attrs.identityId ?? "");
+      const userId = String(node.attrs.userId ?? "");
       let hue = 0;
-      for (const character of identityId) hue = (hue * 31 + character.codePointAt(0)!) % 360;
+      for (const character of userId) hue = (hue * 31 + character.codePointAt(0)!) % 360;
       return [
         "span",
         {
-          "data-mention-id": identityId,
+          "data-mention-id": userId,
           "data-mention-label": label,
           "data-mention-initial": [...label][0] ?? "@",
           "data-mention-color": String(hue),

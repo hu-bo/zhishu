@@ -35,13 +35,7 @@ export class DocumentCommunityService {
     let query = db
       .select()
       .from(documents)
-      .where(
-        and(
-          eq(documents.tenantId, principal.tenantId),
-          eq(documents.id, documentId),
-          eq(documents.status, "active"),
-        ),
-      )
+      .where(and(eq(documents.id, documentId), eq(documents.status, "active")))
       .limit(1)
       .$dynamic();
     if (lock) query = query.for("update");
@@ -56,16 +50,14 @@ export class DocumentCommunityService {
     input: { accessMode: DocumentAccessMode; metadataRevision: number },
   ) {
     const result = await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const document = await this.requireDocument(tx, principal, documentId, "manage", true);
       if (document.metadataRevision !== input.metadataRevision)
         throw new DomainError("CONFLICT", "文档权限已变化，请刷新后重试");
       const [workspace] = await tx
         .select()
         .from(workspaces)
-        .where(
-          and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, document.workspaceId)),
-        )
+        .where(and(eq(workspaces.id, document.workspaceId)))
         .limit(1);
       if (
         (input.accessMode === "workspace-inherited" && workspace?.kind !== "team") ||
@@ -79,7 +71,7 @@ export class DocumentCommunityService {
           accessMode: document.accessMode,
           generationId: null,
         };
-      const before = await documentRecipients(tx, principal.tenantId, documentId);
+      const before = await documentRecipients(tx, documentId);
       await tx
         .update(documents)
         .set({
@@ -88,17 +80,13 @@ export class DocumentCommunityService {
           updatedAt: new Date(),
         })
         .where(eq(documents.id, documentId));
-      await requireDocumentManager(tx, principal.tenantId, documentId);
-      const recipients = new Set([
-        ...before,
-        ...(await documentRecipients(tx, principal.tenantId, documentId)),
-      ]);
+      await requireDocumentManager(tx, documentId);
+      const recipients = new Set([...before, ...(await documentRecipients(tx, documentId))]);
       const eventKey = `access:${randomUUID()}`;
       await insertNotifications(
         tx,
         [...recipients].map((recipientId) => ({
-          tenantId: principal.tenantId,
-          actorId: principal.identityId,
+          actorId: principal.userId,
           recipientId,
           type: "permission",
           eventKey,
@@ -108,8 +96,7 @@ export class DocumentCommunityService {
         })),
       );
       await tx.insert(documentAuditEvents).values({
-        tenantId: principal.tenantId,
-        actorIdentityId: principal.identityId,
+        actorUserId: principal.userId,
         action: "document.acl-updated",
         resourceId: documentId,
         details: {
@@ -149,19 +136,8 @@ export class DocumentCommunityService {
         authorName: sql<string>`coalesce(${identityProfiles.displayName}, '一位成员')`,
       })
       .from(documentComments)
-      .leftJoin(
-        identityProfiles,
-        and(
-          eq(identityProfiles.tenantId, documentComments.tenantId),
-          eq(identityProfiles.identityId, documentComments.authorId),
-        ),
-      )
-      .where(
-        and(
-          eq(documentComments.tenantId, principal.tenantId),
-          eq(documentComments.documentId, documentId),
-        ),
-      )
+      .leftJoin(identityProfiles, and(eq(identityProfiles.id, documentComments.authorId)))
+      .where(and(eq(documentComments.documentId, documentId)))
       .orderBy(asc(documentComments.createdAt), asc(documentComments.id))
       .limit(51)
       .offset(offset);
@@ -169,7 +145,7 @@ export class DocumentCommunityService {
       items: rows.slice(0, 50).map((r) => ({
         ...r,
         createdAt: r.createdAt.toISOString(),
-        canDelete: r.authorId === principal.identityId,
+        canDelete: r.authorId === principal.userId,
       })),
       hasMore: rows.length > 50,
       canComment: await hasDocumentPermission(this.db, principal, documentId, "comment"),
@@ -178,10 +154,10 @@ export class DocumentCommunityService {
   async createComment(
     principal: Principal,
     documentId: string,
-    input: { id: string; body: string; mentionIds: string[] },
+    input: { id: string; body: string; mentionIds: number[] },
   ) {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, principal.tenantId);
+      await readKnowledgeTree(tx);
       const document = await this.requireDocument(tx, principal, documentId, "comment", true);
       const [existing] = await tx
         .select()
@@ -190,9 +166,8 @@ export class DocumentCommunityService {
         .limit(1);
       if (existing) {
         if (
-          existing.tenantId !== principal.tenantId ||
           existing.documentId !== documentId ||
-          existing.authorId !== principal.identityId ||
+          existing.authorId !== principal.userId ||
           existing.body !== input.body ||
           JSON.stringify(existing.mentionIds) !== JSON.stringify(input.mentionIds)
         )
@@ -201,43 +176,25 @@ export class DocumentCommunityService {
       }
       if (input.mentionIds.length) {
         const profiles = await tx
-          .select({ identityId: identityProfiles.identityId })
+          .select({ userId: identityProfiles.id })
           .from(identityProfiles)
-          .where(
-            and(
-              eq(identityProfiles.tenantId, principal.tenantId),
-              inArray(identityProfiles.identityId, input.mentionIds),
-            ),
-          );
+          .where(and(inArray(identityProfiles.id, input.mentionIds)));
         if (profiles.length !== input.mentionIds.length)
           throw new DomainError("VALIDATION_ERROR", "提及的成员不存在");
-        for (const identityId of input.mentionIds)
-          if (
-            !(await hasDocumentPermission(
-              tx,
-              { tenantId: principal.tenantId, identityId },
-              documentId,
-              "read",
-            ))
-          )
+        for (const userId of input.mentionIds)
+          if (!(await hasDocumentPermission(tx, { userId }, documentId, "read")))
             throw new DomainError("VALIDATION_ERROR", "只能提及有文档访问权限的成员");
       }
       await tx.insert(documentComments).values({
         ...input,
-        tenantId: principal.tenantId,
         documentId,
-        authorId: principal.identityId,
+        authorId: principal.userId,
       });
       const participants = await tx
         .selectDistinct({ authorId: documentComments.authorId })
         .from(documentComments)
-        .where(
-          and(
-            eq(documentComments.tenantId, principal.tenantId),
-            eq(documentComments.documentId, documentId),
-          ),
-        );
-      const readable = new Set(await documentRecipients(tx, principal.tenantId, documentId));
+        .where(and(eq(documentComments.documentId, documentId)));
+      const readable = new Set(await documentRecipients(tx, documentId));
       const recipients = new Set([
         document.createdBy,
         ...participants.map((p) => p.authorId),
@@ -248,8 +205,7 @@ export class DocumentCommunityService {
         [...recipients]
           .filter((id) => readable.has(id))
           .map((recipientId) => ({
-            tenantId: principal.tenantId,
-            actorId: principal.identityId,
+            actorId: principal.userId,
             recipientId,
             type: input.mentionIds.includes(recipientId) ? "mention" : "comment",
             eventKey: `comment:${input.id}`,
@@ -265,16 +221,15 @@ export class DocumentCommunityService {
   }
   async deleteComment(principal: Principal, documentId: string, id: string) {
     await this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, principal.tenantId);
+      await readKnowledgeTree(tx);
       await this.requireDocument(tx, principal, documentId, "comment", true);
       const deleted = await tx
         .delete(documentComments)
         .where(
           and(
-            eq(documentComments.tenantId, principal.tenantId),
             eq(documentComments.documentId, documentId),
             eq(documentComments.id, id),
-            eq(documentComments.authorId, principal.identityId),
+            eq(documentComments.authorId, principal.userId),
           ),
         )
         .returning({ id: documentComments.id });

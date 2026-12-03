@@ -4,11 +4,11 @@ import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { DomainError } from "../../shared/domain-error.js";
 import { errorResponseSchema } from "../../shared/error.schema.js";
-import { and, eq } from "drizzle-orm";
 import { identityProfiles, resourceAcl, workspaces } from "../../../database/schema/index.js";
 import type { MockIdentityService } from "./identity.service.js";
 import { getMockUser, mockUsers } from "./mock-user.js";
 import type { MockPrincipal } from "./mock-user.js";
+import type { Principal } from "./identity.types.js";
 import { rememberIdentities, searchIdentities } from "./identity-directory.js";
 import {
   mockLoginBodySchema,
@@ -23,37 +23,29 @@ const bearerSecurity = [{ bearerAuth: [] }];
 // provisioned on login (idempotently) so switching identities yields real,
 // observable permission differences during development. Existing member rows are
 // never overwritten, so roles the user adjusts manually stay in place.
-async function ensureMockMembership(app: FastifyInstance, user: MockPrincipal): Promise<void> {
-  const { defaultMemberRole } = user;
+async function ensureMockMembership(
+  app: FastifyInstance,
+  user: Principal,
+  defaultMemberRole: MockPrincipal["defaultMemberRole"],
+  known: boolean,
+): Promise<void> {
   if (!defaultMemberRole) return;
-  const [known] = await app.db
-    .select({ identityId: identityProfiles.identityId })
-    .from(identityProfiles)
-    .where(
-      and(
-        eq(identityProfiles.tenantId, user.tenantId),
-        eq(identityProfiles.identityId, user.identityId),
-      ),
-    )
-    .limit(1);
   if (known) return;
   await app.db
     .insert(workspaces)
     .values({
-      tenantId: user.tenantId,
       id: "ws_default",
       name: "团队知识库",
       kind: "team",
-      createdBy: "system",
+      createdBy: user.userId,
     })
     .onConflictDoNothing();
   await app.db
     .insert(resourceAcl)
     .values({
-      tenantId: user.tenantId,
       workspaceId: "ws_default",
-      identityId: user.identityId,
-      createdBy: user.identityId,
+      userId: user.userId,
+      createdBy: user.userId,
       role: defaultMemberRole,
     })
     .onConflictDoNothing();
@@ -84,7 +76,11 @@ export async function identityRoutes(
         response: {
           200: z.array(
             z
-              .object({ identityId: z.string(), displayName: z.string(), email: z.string() })
+              .object({
+                userId: z.number().int().positive().max(2147483647),
+                displayName: z.string(),
+                email: z.string(),
+              })
               .strict(),
           ),
           401: errorResponseSchema,
@@ -109,20 +105,37 @@ export async function identityRoutes(
           operationId: "mockLogin",
           tags: ["identity"],
           body: mockLoginBodySchema,
-          response: { 200: mockLoginResponseSchema, 404: errorResponseSchema },
+          response: {
+            200: mockLoginResponseSchema,
+            400: errorResponseSchema,
+            404: errorResponseSchema,
+          },
         },
       },
       async (request) => {
-        const user = getMockUser(request.body?.userId);
+        const user = getMockUser(request.body?.identityId);
         if (!user) throw new DomainError("NOT_FOUND", "Mock user not found");
-        for (const mock of mockUsers) await ensureMockMembership(app, mock);
-        await rememberIdentities(app.db, mockUsers);
+        const existing = await app.db
+          .select({ identityId: identityProfiles.identityId })
+          .from(identityProfiles);
+        const known = new Set(existing.map((profile) => profile.identityId));
+        const principals = await rememberIdentities(app.db, mockUsers);
+        for (const principal of principals) {
+          await ensureMockMembership(
+            app,
+            principal,
+            getMockUser(principal.identityId)?.defaultMemberRole,
+            known.has(principal.identityId),
+          );
+        }
+        const principal = principals.find((item) => item.identityId === user.identityId);
+        if (!principal) throw new DomainError("UNAUTHENTICATED", "Authentication is required");
         const session = service.createSession(user.identityId);
         return {
           accessToken: session.accessToken,
           tokenType: "Bearer" as const,
           expiresAt: session.expiresAt.toISOString(),
-          user: session.user,
+          user: principal,
         };
       },
     );

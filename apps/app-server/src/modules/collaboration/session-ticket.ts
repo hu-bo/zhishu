@@ -5,7 +5,6 @@ const claimsSchema = z
   .object({
     version: z.literal(1),
     audience: z.literal("document-collaboration"),
-    tenantId: z.string().min(1).max(128),
     documentId: z.string().regex(/^doc_[A-Za-z0-9_-]{1,64}$/),
     generationId: z.string().regex(/^gen_[A-Za-z0-9_-]{1,64}$/),
     schemaVersion: z.number().int().positive(),
@@ -20,7 +19,7 @@ const claimsSchema = z
           .strict(),
       )
       .max(128),
-    subject: z.string().min(1).max(256),
+    subject: z.number().int().positive(),
     displayName: z.string().min(1).max(80),
     presenceColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/u),
     readOnly: z.boolean(),

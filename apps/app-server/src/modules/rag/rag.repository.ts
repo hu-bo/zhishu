@@ -20,7 +20,6 @@ import type { Database } from "../../../database/index.js";
 import { documentGenerations, documentIndexes, documents } from "../../../database/schema/index.js";
 
 export interface IndexJob {
-  tenantId: string;
   documentId: string;
   workspaceId: string | null;
   documentTitle: string | null;
@@ -66,31 +65,28 @@ export class RagRepository {
     maxWaitMs: number,
   ): Promise<IndexJob | undefined> {
     // Register active documents without competing with the document outbox consumer.
-    await this.db
-      .insert(documentIndexes)
-      .select((qb) =>
-        qb
-          .select({ tenantId: documents.tenantId, documentId: documents.id })
-          .from(documents)
-          .where(
-            and(
-              eq(documents.status, "active"),
-              notExists(
-                qb
-                  .select({ one: sql`1` })
-                  .from(documentIndexes)
-                  .where(
-                    and(
-                      eq(documentIndexes.tenantId, documents.tenantId),
-                      eq(documentIndexes.documentId, documents.id),
-                    ),
-                  ),
-              ),
-            ),
-          )
-          .limit(100),
+    // Drizzle `insert().select()` requires the selected fields to match every table column in
+    // order, so a partial column cannot use insert-select here. Register in two steps instead:
+    // read unindexed active documents, then insert them and let the primary key conflict fall
+    // back to `do nothing` for concurrency. Newly created documents are picked up next poll.
+    const unindexed = await this.db
+      .select({ documentId: documents.id })
+      .from(documents)
+      .where(
+        and(
+          eq(documents.status, "active"),
+          notExists(
+            this.db
+              .select({ one: sql`1` })
+              .from(documentIndexes)
+              .where(eq(documentIndexes.documentId, documents.id)),
+          ),
+        ),
       )
-      .onConflictDoNothing();
+      .limit(100);
+    if (unindexed.length) {
+      await this.db.insert(documentIndexes).values(unindexed).onConflictDoNothing();
+    }
 
     const leaseToken = randomUUID();
     const now = new Date();
@@ -107,7 +103,6 @@ export class RagRepository {
     // The claimable condition guarantees the active generation and its snapshot exist while the
     // document is active; removed-document jobs never consume these fields in the service.
     return {
-      tenantId: candidate.tenantId,
       documentId: candidate.documentId,
       workspaceId: active ? candidate.workspaceId : null,
       documentTitle: active ? candidate.docTitle : null,
@@ -133,7 +128,6 @@ export class RagRepository {
   ) {
     const [candidate] = await tx
       .select({
-        tenantId: documentIndexes.tenantId,
         documentId: documentIndexes.documentId,
         docStatus: documents.status,
         workspaceId: documents.workspaceId,
@@ -146,13 +140,7 @@ export class RagRepository {
         content: documentGenerations.content,
       })
       .from(documentIndexes)
-      .leftJoin(
-        documents,
-        and(
-          eq(documents.tenantId, documentIndexes.tenantId),
-          eq(documents.id, documentIndexes.documentId),
-        ),
-      )
+      .leftJoin(documents, and(eq(documents.id, documentIndexes.documentId)))
       .leftJoin(
         documentGenerations,
         and(
@@ -198,12 +186,7 @@ export class RagRepository {
     await tx
       .update(documentIndexes)
       .set({ leaseToken, leaseUntil: new Date(now.getTime() + leaseMs), updatedAt: now })
-      .where(
-        and(
-          eq(documentIndexes.tenantId, candidate.tenantId),
-          eq(documentIndexes.documentId, candidate.documentId),
-        ),
-      );
+      .where(and(eq(documentIndexes.documentId, candidate.documentId)));
     return candidate;
   }
 
@@ -235,7 +218,6 @@ export class RagRepository {
       })
       .where(
         and(
-          eq(documentIndexes.tenantId, job.tenantId),
           eq(documentIndexes.documentId, job.documentId),
           eq(documentIndexes.leaseToken, job.leaseToken),
           gt(documentIndexes.leaseUntil, now),
@@ -254,7 +236,6 @@ export class RagRepository {
               )
               .where(
                 and(
-                  eq(documents.tenantId, job.tenantId),
                   eq(documents.id, job.documentId),
                   eq(documents.status, "active"),
                   eq(documents.workspaceId, job.workspaceId),
@@ -272,10 +253,7 @@ export class RagRepository {
 
   async release(job: IndexJob, error: string | null, removed = false) {
     const now = new Date();
-    const pk = and(
-      eq(documentIndexes.tenantId, job.tenantId),
-      eq(documentIndexes.documentId, job.documentId),
-    );
+    const pk = and(eq(documentIndexes.documentId, job.documentId));
     // Read attempts first: the retry delay is exponential on the persisted attempt count.
     const [current] = await this.db
       .select({ attempts: documentIndexes.attempts })
@@ -302,16 +280,14 @@ export class RagRepository {
       .where(and(pk, eq(documentIndexes.leaseToken, job.leaseToken)));
   }
 
-  async protectedVersions(tenantId: string, documentId: string) {
+  async protectedVersions(documentId: string) {
     const [row] = await this.db
       .select({
         activeIndexVersion: documentIndexes.activeIndexVersion,
         leaseToken: documentIndexes.leaseToken,
       })
       .from(documentIndexes)
-      .where(
-        and(eq(documentIndexes.tenantId, tenantId), eq(documentIndexes.documentId, documentId)),
-      )
+      .where(and(eq(documentIndexes.documentId, documentId)))
       .limit(1);
     if (!row) return [];
     return [
@@ -319,7 +295,7 @@ export class RagRepository {
     ];
   }
 
-  async indexes(tenantId: string, ids: readonly string[]): Promise<PublishedIndex[]> {
+  async indexes(ids: readonly string[]): Promise<PublishedIndex[]> {
     if (!ids.length) return [];
     return this.db
       .select({
@@ -333,8 +309,6 @@ export class RagRepository {
         lastErrorCode: documentIndexes.lastErrorCode,
       })
       .from(documentIndexes)
-      .where(
-        and(eq(documentIndexes.tenantId, tenantId), inArray(documentIndexes.documentId, [...ids])),
-      );
+      .where(and(inArray(documentIndexes.documentId, [...ids])));
   }
 }

@@ -507,11 +507,11 @@ const actionLabels: Record<SetDocumentAcl200ActionsItem, string> = {
 function MemberAclSection({ documentId }: { documentId: string }) {
   const queryClient = useQueryClient();
   const [selectedMember, setSelectedMember] = useState<MemberChoice | null>(null);
-  const identityId = selectedMember?.identityId ?? '';
+  const userId = selectedMember?.userId ?? null;
   const [actions, setActions] = useState<SetDocumentAcl200ActionsItem[]>(['read']);
   const [role, setRole] = useState<'viewer' | 'editor' | 'admin' | 'custom'>('viewer');
-  const [busyIdentity, setBusyIdentity] = useState<string | null>(null);
-  const [revokeSubject, setRevokeSubject] = useState<string | null>(null);
+  const [busyIdentity, setBusyIdentity] = useState<number | null>(null);
+  const [revokeSubject, setRevokeSubject] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -536,7 +536,7 @@ function MemberAclSection({ documentId }: { documentId: string }) {
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const subject = identityId.trim();
+    const subject = userId;
     if (!subject || (role === 'custom' && actions.length === 0)) return;
     setBusyIdentity(subject);
     setError(null);
@@ -564,7 +564,7 @@ function MemberAclSection({ documentId }: { documentId: string }) {
     try {
       await removeDocumentAcl(documentId, subject);
       await refresh();
-      if (identityId === subject) {
+      if (userId === subject) {
         setSelectedMember(null);
         setActions(['read']);
       }
@@ -640,11 +640,7 @@ function MemberAclSection({ documentId }: { documentId: string }) {
         <Button
           type="submit"
           variant="outline"
-          disabled={
-            !identityId.trim() ||
-            (role === 'custom' && actions.length === 0) ||
-            busyIdentity !== null
-          }
+          disabled={!userId || (role === 'custom' && actions.length === 0) || busyIdentity !== null}
         >
           {busyIdentity ? '正在保存…' : '保存授权'}
         </Button>
@@ -669,13 +665,11 @@ function MemberAclSection({ documentId }: { documentId: string }) {
         <ul aria-label="已授权主体" className="divide-y rounded-xl border">
           {acl.data.map((entry) => (
             <li
-              key={entry.identityId}
+              key={entry.userId}
               className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0">
-                <p className="break-all text-sm font-medium">
-                  {entry.displayName || entry.identityId}
-                </p>
+                <p className="break-all text-sm font-medium">{entry.displayName || entry.userId}</p>
                 {entry.email && <p className="text-xs text-muted-foreground">{entry.email}</p>}
                 {entry.grantedAt && (
                   <p className="text-xs text-muted-foreground">
@@ -696,8 +690,8 @@ function MemberAclSection({ documentId }: { documentId: string }) {
                   disabled={busyIdentity !== null}
                   onClick={() => {
                     setSelectedMember({
-                      identityId: entry.identityId,
-                      displayName: entry.displayName ?? entry.identityId,
+                      userId: entry.userId,
+                      displayName: entry.displayName ?? String(entry.userId),
                       email: entry.email,
                     });
                     setRole(entry.role ?? 'custom');
@@ -716,7 +710,7 @@ function MemberAclSection({ documentId }: { documentId: string }) {
                   onClick={() => {
                     setError(null);
                     setNotice(null);
-                    setRevokeSubject(entry.identityId);
+                    setRevokeSubject(entry.userId);
                   }}
                 >
                   撤销

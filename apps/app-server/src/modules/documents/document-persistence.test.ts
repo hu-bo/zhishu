@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { initializeTestSchema } from "../../../database/test-schema.js";
 import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -19,7 +19,7 @@ import type { Database } from "../../../database/index.js";
 import * as schema from "../../../database/schema/index.js";
 import { loadConfig } from "../../config.js";
 import { stableJsonStringify } from "../../shared/stable-json.js";
-import type { Principal } from "../identity/identity.types.js";
+import { rememberIdentities } from "../identity/identity-directory.js";
 import {
   createCollaborationStateFromContent,
   readDocumentContent,
@@ -171,6 +171,37 @@ test("content inspection preserves ordered diagnostics, reverse durable referenc
   assert.deepEqual(inspectDocumentContent([null, { type: "image", attrs: null }]).assetPaths, [
     "$/1/attrs",
   ]);
+  const mention = (attrs: unknown) => ({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        attrs: { blockId: "block_mention" },
+        content: [{ type: "mention", attrs }],
+      },
+    ],
+  });
+  assert.equal(
+    validateDocumentContentForSchemaVersion(
+      mention({ userId: 1, label: "成员" }),
+      CURRENT_DOCUMENT_SCHEMA_VERSION,
+    ).success,
+    true,
+  );
+  assert.equal(
+    validateDocumentContentForSchemaVersion(
+      mention({ identityId: "company/member", label: "成员" }),
+      CURRENT_DOCUMENT_SCHEMA_VERSION,
+    ).success,
+    false,
+  );
+  assert.equal(
+    validateDocumentContentForSchemaVersion(
+      mention({ userId: "1", label: "成员" }),
+      CURRENT_DOCUMENT_SCHEMA_VERSION,
+    ).success,
+    false,
+  );
 });
 
 test(
@@ -179,22 +210,27 @@ test(
   async (t) => {
     const memory = new PGlite();
     try {
-      const journal = JSON.parse(
-        await readFile("database/migrations/meta/_journal.json", "utf8"),
-      ) as { entries: { tag: string }[] };
-      for (const { tag } of journal.entries)
-        await memory.exec(await readFile(`database/migrations/${tag}.sql`, "utf8"));
+      await initializeTestSchema((statement) => memory.exec(statement));
       const db = drizzle(memory, { schema }) as unknown as Database;
-      const principal: Principal = {
-        tenantId: "persistence",
-        identityId: "owner",
-        username: "owner",
-        displayName: "Owner",
-        email: "owner@example.test",
-        active: true,
-        globalRoles: [],
-      };
-      await db.insert(schema.identityProfiles).values({ ...principal });
+      const [principal, other] = await rememberIdentities(db, [
+        {
+          identityId: "owner",
+          username: "owner",
+          displayName: "Owner",
+          email: "owner@example.test",
+          active: true,
+          globalRoles: [],
+        },
+        {
+          identityId: "other",
+          username: "other",
+          displayName: "Other",
+          email: "other@example.test",
+          active: true,
+          globalRoles: [],
+        },
+      ]);
+      assert.ok(principal && other);
       const revoked: string[] = [];
       const service = createDocumentService(
         db,
@@ -283,10 +319,7 @@ test(
             service.restoreVersion(principal, created.id, version.id, expected),
             { code: "CONFLICT" },
           );
-          await assert.rejects(
-            service.getContent({ ...principal, tenantId: "other" }, created.id),
-            { code: "NOT_FOUND" },
-          );
+          await assert.rejects(service.getContent(other, created.id), { code: "NOT_FOUND" });
 
           // Corrupt historical data must surface as a safe service error.
           const scope = and(

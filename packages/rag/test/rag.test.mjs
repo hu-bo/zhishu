@@ -42,7 +42,6 @@ const snapshot = (
   durableSeq: Number.MAX_SAFE_INTEGER,
   schemaVersion: 5,
   extensions: [],
-  snapshotRevision: 1,
   content: { type: "doc", content },
 });
 class TestEmbeddings extends Embeddings {
@@ -105,17 +104,13 @@ test("LangChain chunking preserves Chinese, emoji UTF-16 ranges, duplicate headi
       ],
     },
   ];
-  // Legacy counters do not change the generation snapshot identity.
-  const legacy = snapshot(blocks);
-  const current = { ...legacy };
-  delete current.snapshotRevision;
-  assert.equal(sourceSnapshotId(legacy), sourceSnapshotId(current));
-  assert.equal(sourceSnapshotId({ ...legacy, snapshotRevision: 99 }), sourceSnapshotId(current));
-  assert.notEqual(sourceSnapshotId(current), sourceSnapshotId({ ...current, durableSeq: 2 }));
   const original = snapshot(blocks),
     prepared = await prepareDocument(original, index),
     items = prepared.chunks;
   assert.deepEqual(items, await prepareDocumentChunks(original, index));
+  // Retired snapshot fields are rejected at the ingestion boundary.
+  await assert.rejects(prepareDocumentChunks({ ...original, snapshotRevision: 1 }, index));
+  assert.notEqual(sourceSnapshotId(original), sourceSnapshotId({ ...original, durableSeq: 2 }));
   const texts = new Map([
     ["block_h1", "重复标题"],
     ["block_h2", "重复标题"],
@@ -149,7 +144,7 @@ test("empty authorization keys skip query embedding and Qdrant entirely", async 
     index,
     embeddings,
     client: {},
-    resolveScope: async () => ({ tenantId: "t", workspaceIds: ["s"], readAclKeys: [] }),
+    resolveScope: async () => ({ workspaceIds: ["s"], readAclKeys: [] }),
     authorizeCandidates: async () => {
       throw new Error("unreachable");
     },
@@ -167,7 +162,7 @@ test("empty authorization keys skip query embedding and Qdrant entirely", async 
   assert.equal(embeddings.queries, 0);
 });
 test(
-  "real Qdrant insert_only replay, projection-first authorization, tenant isolation and stale candidate expansion",
+  "real Qdrant insert_only replay, projection-first authorization, workspace isolation and stale candidate expansion",
   { skip: !process.env.QDRANT_TEST_URL },
   async () => {
     const client = new QdrantClient({
@@ -183,7 +178,6 @@ test(
         embeddings,
         options: index,
         snapshot: snapshot(),
-        tenantId: "tenant_a",
         workspaceId: "space_a",
         documentTitle: "测试文档",
         indexVersion: "v1",
@@ -193,9 +187,13 @@ test(
       };
       const result = await writeDocumentIndex(base);
       assert.equal(result.chunkCount, 1);
-      await writeDocumentIndex({ ...base, tenantId: "tenant_b" });
+      await writeDocumentIndex({
+        ...base,
+        workspaceId: "space_b",
+        snapshot: { ...snapshot(), documentId: "doc_hidden" },
+      });
       await writeDocumentIndex({ ...base, indexVersion: "stale" });
-      const id = deterministicPointId("tenant_a", "doc_test", "v1", 0);
+      const id = deterministicPointId("doc_test", "v1", 0);
       // An insert_only replay of the same build must not rewrite the published payload.
       await writeDocumentIndex(base);
       const point = (
@@ -212,7 +210,7 @@ test(
       assert.ok(
         (
           await store.similaritySearch("中文", 1, {
-            must: [{ key: "metadata.tenantId", match: { value: "tenant_a" } }],
+            must: [{ key: "metadata.workspaceId", match: { value: "space_a" } }],
           })
         )[0].pageContent.includes("中文"),
       );
@@ -231,7 +229,6 @@ test(
         candidateLimit: 1,
         maxCandidates: 8,
         resolveScope: async () => ({
-          tenantId: "tenant_a",
           workspaceIds: ["space_a"],
           readAclKeys: ["space:space_a", "document:doc_test"],
         }),
@@ -242,7 +239,7 @@ test(
               (c) =>
                 !Object.hasOwn(c, "content") &&
                 !Object.hasOwn(c, "headingPath") &&
-                c.tenantId === "tenant_a",
+                c.workspaceId === "space_a",
             ),
           );
           return candidates.filter((c) => allowed && c.indexVersion === "v1").map((c) => c.pointId);
@@ -296,7 +293,6 @@ test(
         embeddings,
         client,
         resolveScope: async () => ({
-          tenantId: "tenant_a",
           workspaceIds: ["space_a"],
           documentIds: ["doc_csv"],
           readAclKeys: ["space:space_a"],

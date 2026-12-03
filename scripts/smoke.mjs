@@ -18,7 +18,6 @@ const app = await buildApp(
   },
 );
 const revokedSessions = [];
-let qaConversationId;
 let documentId;
 let copiedDocumentId;
 let authorization;
@@ -28,15 +27,15 @@ try {
   for (const url of ["/health/live", "/health/ready", "/documentation/json"]) {
     assert.equal((await app.inject({ url })).statusCode, 200, url);
   }
-  assert.equal((await app.inject({ url: "/api/ai/qa/capabilities" })).statusCode, 401);
+  assert.equal((await app.inject({ url: "/api/ai/capabilities" })).statusCode, 401);
   const login = await app.inject({ method: "POST", url: "/api/auth/mock/login" });
   assert.equal(login.statusCode, 200);
   authorization = { authorization: `Bearer ${login.json().accessToken}` };
   const currentUser = await app.inject({ url: "/api/auth/me", headers: authorization });
   assert.equal(currentUser.statusCode, 200);
   assert.equal(currentUser.json().identityId, "mock-user-001");
-  assert.equal(currentUser.json().tenantId, "local");
-  // Retired legacy AI routes must be gone (404), replaced by the two purpose namespaces.
+  assert.ok(Number.isInteger(currentUser.json().userId) && currentUser.json().userId > 0);
+  // Retired legacy AI routes must be gone (404), replaced by the unified assistant namespace.
   for (const legacy of [
     "/api/ai/chat",
     "/api/ai/authoring",
@@ -47,30 +46,12 @@ try {
     assert.equal(response.statusCode, 404, `legacy ${legacy} should be retired`);
   }
   const qaCapabilities = await app.inject({
-    url: "/api/ai/qa/capabilities",
+    url: "/api/ai/capabilities",
     headers: authorization,
   });
   assert.equal(qaCapabilities.statusCode, 200);
   assert.equal(typeof qaCapabilities.json().enabled, "boolean");
-  const writingCapabilities = await app.inject({
-    url: "/api/ai/writing/capabilities",
-    headers: authorization,
-  });
-  assert.equal(writingCapabilities.statusCode, 200);
-  assert.equal(writingCapabilities.json().engine, "dsh-native-v1");
-  // A qa conversation may be created and listed even before the model is configured.
-  const qaConversation = await app.inject({
-    method: "POST",
-    url: "/api/ai/qa/conversations",
-    headers: authorization,
-    payload: {},
-  });
-  assert.equal(qaConversation.statusCode, 201);
-  qaConversationId = qaConversation.json().id;
-  assert.equal(qaConversation.json().purpose, "qa");
-  const qaList = await app.inject({ url: "/api/ai/qa/conversations", headers: authorization });
-  assert.ok(qaList.json().some((item) => item.id === qaConversationId));
-
+  assert.equal(qaCapabilities.json().engine, "dsh-native-v1");
   const document = await app.inject({
     method: "POST",
     url: "/api/documents/",
@@ -268,14 +249,13 @@ try {
   );
   const reader = {
     identityId: "reader-001",
-    tenantId: "local",
     username: "reader",
     displayName: "Reader",
     email: "reader@example.test",
     globalRoles: ["user"],
     active: true,
   };
-  const foreignReader = { ...reader, tenantId: "foreign" };
+  const foreignReader = { ...reader, identityId: "other-reader-002" };
   const externalPrincipals = new Map([
     ["reader-token", reader],
     ["foreign-token", foreignReader],
@@ -300,9 +280,16 @@ try {
     ).statusCode,
     404,
   );
+  const readerId = (
+    await externalApp.inject({
+      url: "/api/auth/me",
+      headers: { authorization: "Bearer reader-token" },
+    })
+  ).json().userId;
+  assert.ok(Number.isInteger(readerId) && readerId > 0);
   const readGrant = await app.inject({
     method: "PUT",
-    url: `/api/documents/${documentId}/acl/reader-001`,
+    url: `/api/documents/${documentId}/acl/${readerId}`,
     headers: authorization,
     payload: { actions: ["read"] },
   });
@@ -312,7 +299,7 @@ try {
     (
       await externalApp.inject({
         method: "PUT",
-        url: `/api/documents/${documentId}/acl/another-user`,
+        url: `/api/documents/${documentId}/acl/2147483647`,
         headers: { authorization: "Bearer reader-token" },
         payload: { actions: ["read"] },
       })
@@ -332,7 +319,7 @@ try {
     url: `/api/documents/${documentId}/collaboration-session`,
     method: "POST",
     headers: { authorization: "Bearer reader-token" },
-    payload: { schemaVersion: 1, extensions: [] },
+    payload: { schemaVersion: document.json().schemaVersion, extensions: [] },
   });
   assert.equal(readOnlySession.statusCode, 201);
   assert.equal(readOnlySession.json().readOnly, true);
@@ -348,7 +335,7 @@ try {
   );
   const writeGrant = await app.inject({
     method: "PUT",
-    url: `/api/documents/${documentId}/acl/reader-001`,
+    url: `/api/documents/${documentId}/acl/${readerId}`,
     headers: authorization,
     payload: { actions: ["read", "write"] },
   });
@@ -357,7 +344,7 @@ try {
     (
       await app.inject({
         method: "PUT",
-        url: `/api/documents/${documentId}/acl/reader-001`,
+        url: `/api/documents/${documentId}/acl/${readerId}`,
         headers: authorization,
         payload: { actions: ["read", "read"] },
       })
@@ -368,13 +355,13 @@ try {
     method: "POST",
     url: `/api/documents/${documentId}/collaboration-session`,
     headers: { authorization: "Bearer reader-token" },
-    payload: { schemaVersion: 1, extensions: [] },
+    payload: { schemaVersion: document.json().schemaVersion, extensions: [] },
   });
   assert.equal(readerSession.statusCode, 201);
   assert.equal(readerSession.json().readOnly, false);
   const removedGrant = await app.inject({
     method: "DELETE",
-    url: `/api/documents/${documentId}/acl/reader-001`,
+    url: `/api/documents/${documentId}/acl/${readerId}`,
     headers: authorization,
   });
   assert.equal(removedGrant.statusCode, 204);
@@ -402,7 +389,7 @@ try {
   assert.equal((await app.inject({ url: "/api/auth/me", headers: authorization })).statusCode, 401);
   assert.equal((await app.inject({ url: "/missing" })).json().code, "NOT_FOUND");
   console.log(
-    "Smoke passed: health, auth modes, tenant-scoped ACL, document lifecycle/versions, CRUD, validation, and OpenAPI.",
+    "Smoke passed: health, auth modes, user-scoped ACL, document lifecycle/versions, CRUD, validation, and OpenAPI.",
   );
 } finally {
   try {

@@ -290,7 +290,7 @@ function MockUserSwitcher({
 }: {
   user: MockLogin200User;
   busy: boolean;
-  onLogin: (userId: string) => void;
+  onLogin: (identityId: string) => void;
   onSignOut: () => void;
 }) {
   const { data, isPending, isError } = useListMockUsers({
@@ -503,12 +503,12 @@ export function AppShell() {
     };
   }, []);
 
-  const signIn = async (userId?: string) => {
+  const signIn = async (identityId?: string) => {
     setAuthBusyAction('login');
     setAuthError(null);
     setAuthFeedback(null);
     try {
-      const session = await mockLogin(userId ? { userId } : {});
+      const session = await mockLogin(identityId ? { identityId } : {});
       if (user && cacheIdentity(user) !== cacheIdentity(session.user)) queryClient.clear();
       await rememberAccount(session.user, true);
       setAccessToken(session.accessToken);

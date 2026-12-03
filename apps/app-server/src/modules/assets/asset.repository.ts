@@ -26,23 +26,17 @@ export class AssetRepository {
     objectKey: string;
     file: CreateAssetUploadInput;
     maxBytes: number;
-    maxTenantBytes: number;
+    maxTotalBytes: number;
     expiresAt: Date;
     idempotency?: { key: string; requestHash: string };
   }): Promise<AssetRecord | null> {
     if (input.file.size > input.maxBytes) return null;
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.principal.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({ id: documents.id })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, input.documentId),
-            eq(documents.tenantId, input.principal.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return null;
@@ -53,20 +47,14 @@ export class AssetRepository {
         ? createHash("sha256").update(input.idempotency.key).digest("hex")
         : null;
       if (input.idempotency && keyHash) {
-        const lockKey = [
-          input.principal.tenantId,
-          input.principal.identityId,
-          "assets.upload.create",
-          keyHash,
-        ].join(":");
+        const lockKey = [input.principal.userId, "assets.upload.create", keyHash].join(":");
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 718269))`);
         const [record] = await tx
           .select()
           .from(apiIdempotencyRecords)
           .where(
             and(
-              eq(apiIdempotencyRecords.tenantId, input.principal.tenantId),
-              eq(apiIdempotencyRecords.subjectId, input.principal.identityId),
+              eq(apiIdempotencyRecords.subjectId, input.principal.userId),
               eq(apiIdempotencyRecords.operationId, "assets.upload.create"),
               eq(apiIdempotencyRecords.keyHash, keyHash),
             ),
@@ -78,8 +66,7 @@ export class AssetRepository {
             .delete(apiIdempotencyRecords)
             .where(
               and(
-                eq(apiIdempotencyRecords.tenantId, input.principal.tenantId),
-                eq(apiIdempotencyRecords.subjectId, input.principal.identityId),
+                eq(apiIdempotencyRecords.subjectId, input.principal.userId),
                 eq(apiIdempotencyRecords.operationId, "assets.upload.create"),
                 eq(apiIdempotencyRecords.keyHash, keyHash),
               ),
@@ -101,9 +88,8 @@ export class AssetRepository {
             .where(
               and(
                 eq(assets.id, assetId),
-                eq(assets.tenantId, input.principal.tenantId),
                 eq(assets.documentId, input.documentId),
-                eq(assets.createdBy, input.principal.identityId),
+                eq(assets.createdBy, input.principal.userId),
               ),
             )
             .limit(1);
@@ -112,21 +98,18 @@ export class AssetRepository {
         }
       }
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`tenant-assets:${input.principal.tenantId}`}, 718268))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`assets-quota`}, 718268))`,
       );
-      const [tenantAssetUsage] = await tx
+      const [assetUsage] = await tx
         .select({ bytes: sql<string>`coalesce(sum(${assets.actualSize}), 0)::text` })
         .from(assets)
         .where(
-          and(
-            eq(assets.tenantId, input.principal.tenantId),
-            inArray(assets.status, ["uploading", "receiving", "uploaded", "ready", "failed"]),
-          ),
+          and(inArray(assets.status, ["uploading", "receiving", "uploaded", "ready", "failed"])),
         );
-      const usedBytes = Number(tenantAssetUsage?.bytes ?? 0);
-      if (usedBytes + input.file.size > input.maxTenantBytes) {
-        throw new DomainError("RESOURCE_LIMIT", "The tenant asset storage limit has been reached", {
-          limitBytes: input.maxTenantBytes,
+      const usedBytes = Number(assetUsage?.bytes ?? 0);
+      if (usedBytes + input.file.size > input.maxTotalBytes) {
+        throw new DomainError("RESOURCE_LIMIT", "The asset storage limit has been reached", {
+          limitBytes: input.maxTotalBytes,
           usedBytes,
           requestedBytes: input.file.size,
         });
@@ -135,20 +118,18 @@ export class AssetRepository {
         .insert(assets)
         .values({
           id: `asset_${randomUUID()}`,
-          tenantId: input.principal.tenantId,
           documentId: input.documentId,
           objectKey: input.objectKey,
           fileName: input.file.fileName,
           mediaType: input.file.mediaType,
           actualSize: input.file.size,
-          createdBy: input.principal.identityId,
+          createdBy: input.principal.userId,
           uploadExpiresAt: input.expiresAt,
         })
         .returning();
       if (asset && input.idempotency && keyHash) {
         await tx.insert(apiIdempotencyRecords).values({
-          tenantId: input.principal.tenantId,
-          subjectId: input.principal.identityId,
+          subjectId: input.principal.userId,
           operationId: "assets.upload.create",
           keyHash,
           requestHash: input.idempotency.requestHash,
@@ -168,7 +149,7 @@ export class AssetRepository {
     const [asset] = await this.db
       .select()
       .from(assets)
-      .where(and(eq(assets.id, assetId), eq(assets.tenantId, principal.tenantId)))
+      .where(and(eq(assets.id, assetId)))
       .limit(1);
     if (!asset || !(await this.documentActionAllowed(this.db, asset, principal, action)))
       return null;
@@ -187,11 +168,11 @@ export class AssetRepository {
     sha256: string;
   }): Promise<AssetRecord | null> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.principal.tenantId);
+      await readKnowledgeTree(tx);
       const [asset] = await tx
         .select()
         .from(assets)
-        .where(and(eq(assets.id, input.assetId), eq(assets.tenantId, input.principal.tenantId)))
+        .where(and(eq(assets.id, input.assetId)))
         .for("update")
         .limit(1);
       if (!asset) return null;
@@ -214,11 +195,11 @@ export class AssetRepository {
 
   async cancelUpload(principal: Principal, assetId: string): Promise<AssetRecord | null> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, principal.tenantId);
+      await readKnowledgeTree(tx);
       const [asset] = await tx
         .select()
         .from(assets)
-        .where(and(eq(assets.id, assetId), eq(assets.tenantId, principal.tenantId)))
+        .where(and(eq(assets.id, assetId)))
         .for("update")
         .limit(1);
       if (!asset || !(await this.documentActionAllowed(tx, asset, principal, "write"))) return null;
@@ -244,17 +225,11 @@ export class AssetRepository {
     reference: CreateAssetReferenceInput;
   }): Promise<boolean> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.principal.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({ id: documents.id })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, input.documentId),
-            eq(documents.tenantId, input.principal.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return false;
@@ -285,7 +260,6 @@ export class AssetRepository {
         .from(assets)
         .where(
           and(
-            eq(assets.tenantId, input.principal.tenantId),
             eq(assets.documentId, input.documentId),
             eq(assets.id, input.assetId),
             eq(assets.status, "ready"),
@@ -296,7 +270,6 @@ export class AssetRepository {
       await tx
         .insert(assetReferences)
         .values({
-          tenantId: input.principal.tenantId,
           documentId: input.documentId,
           generationId: generation.id,
           durableSeq: input.reference.durableSeq,
@@ -315,15 +288,11 @@ export class AssetRepository {
       .leftJoin(
         assetReferences,
         and(
-          eq(assetReferences.tenantId, assets.tenantId),
           eq(assetReferences.documentId, assets.documentId),
           eq(assetReferences.assetId, assets.id),
         ),
       )
-      .leftJoin(
-        documents,
-        and(eq(documents.tenantId, assets.tenantId), eq(documents.id, assets.documentId)),
-      )
+      .leftJoin(documents, and(eq(documents.id, assets.documentId)))
       .where(
         or(
           and(
@@ -348,20 +317,14 @@ export class AssetRepository {
 
   private async documentActionAllowed(
     db: DatabaseReader,
-    asset: Pick<AssetRecord, "tenantId" | "documentId">,
+    asset: Pick<AssetRecord, "documentId">,
     principal: Principal,
     action: "read" | "write",
   ): Promise<boolean> {
     const [document] = await db
       .select({ id: documents.id })
       .from(documents)
-      .where(
-        and(
-          eq(documents.id, asset.documentId),
-          eq(documents.tenantId, asset.tenantId),
-          eq(documents.status, "active"),
-        ),
-      )
+      .where(and(eq(documents.id, asset.documentId), eq(documents.status, "active")))
       .limit(1);
     if (!document) return false;
     return hasDocumentPermission(db, principal, asset.documentId, action);

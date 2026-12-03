@@ -8,17 +8,15 @@ import { DomainError } from "../../shared/domain-error.js";
 
 export const documentAccessModes = ["personal", "workspace-inherited", "restricted"] as const;
 export type DocumentAccessMode = (typeof documentAccessModes)[number];
-type Subject = Pick<Principal, "tenantId" | "identityId">;
+type Subject = Pick<Principal, "userId">;
 /** 允许列引用替代字面量，使 documentRolesSql 与空间键判定共用同一份片段。 */
-type SqlSubject = { tenantId: string | SQLWrapper; identityId: string | SQLWrapper };
-type Columns = Record<
-  "id" | "tenantId" | "createdBy" | "workspaceId" | "accessMode",
-  SQLWrapper
-> & { catalogId?: SQLWrapper };
+type SqlSubject = { userId: number | SQLWrapper };
+type Columns = Record<"id" | "createdBy" | "workspaceId" | "accessMode", SQLWrapper> & {
+  catalogId?: SQLWrapper;
+};
 
 const documentColumns: Columns = {
   id: sql`documents.id`,
-  tenantId: sql`documents.tenant_id`,
   createdBy: sql`documents.created_by`,
   workspaceId: sql`documents.workspace_id`,
   accessMode: sql`documents.access_mode`,
@@ -26,11 +24,11 @@ const documentColumns: Columns = {
 };
 
 /** 从给定目录沿 parent 向上的继承链：起点含自身，遇到非 inherit 节点即止，深度上限 17。 */
-function catalogChainSql(tenantId: string | SQLWrapper, catalogId: SQLWrapper | string): SQL {
+function catalogChainSql(catalogId: SQLWrapper | string): SQL {
   return sql`with recursive parents as (
-    select c.id, c.parent_id, c.access_mode, 0 as depth from catalogs c where c.tenant_id = ${tenantId} and c.id = ${catalogId}
+    select c.id, c.parent_id, c.access_mode, 0 as depth from catalogs c where c.id = ${catalogId}
     union all select c.id, c.parent_id, c.access_mode, p.depth + 1 from catalogs c join parents p on c.id = p.parent_id
-      where c.tenant_id = ${tenantId} and p.access_mode = 'inherit' and p.depth < 17
+      where p.access_mode = 'inherit' and p.depth < 17
   )`;
 }
 /** 继承链上是否出现 restricted 目录（含自身）；出现即切断空间继承。 */
@@ -41,28 +39,26 @@ const chainHasRestrictedSql = sql`exists (select 1 from parents where parents.ac
  * documentRolesSql 的继承分支与向量空间键判定共用这一份定义，避免两处平行规则。
  */
 const spaceMemberRoleSql = (principal: SqlSubject) =>
-  sql`case when workspaces.owner_identity_id = ${principal.identityId} then 'owner' else resource_acl.role end`;
+  sql`case when workspaces.owner_user_id = ${principal.userId} then 'owner' else resource_acl.role end`;
 const spaceMemberJoinSql = (principal: SqlSubject) =>
   sql`from workspaces
-    left join resource_acl on resource_acl.tenant_id = workspaces.tenant_id
-      and resource_acl.workspace_id = workspaces.id and resource_acl.identity_id = ${principal.identityId}`;
+    left join resource_acl on resource_acl.workspace_id = workspaces.id and resource_acl.user_id = ${principal.userId}`;
 /** 成员证明：owner 或确有空间级授权行。viewer 之类的目录浏览回退不算成员身份。 */
 const spaceMemberProofSql = (principal: SqlSubject) =>
-  sql`(workspaces.owner_identity_id = ${principal.identityId} or resource_acl.id is not null)`;
+  sql`(workspaces.owner_user_id = ${principal.userId} or resource_acl.id is not null)`;
 
 export function documentRolesSql(
-  principal: { tenantId: string | SQLWrapper; identityId: string | SQLWrapper },
+  principal: { userId: number | SQLWrapper },
   d: Columns = documentColumns,
   includeAccessLinks = true,
 ): SQL {
   const catalogId =
-    d.catalogId ??
-    sql`(select loc.catalog_id from documents loc where loc.tenant_id = ${d.tenantId} and loc.id = ${d.id})`;
-  return sql`${catalogChainSql(d.tenantId, catalogId)}
-  select a.role from resource_acl a where a.tenant_id = ${d.tenantId} and a.document_id = ${d.id} and a.identity_id = ${principal.identityId} and ${documentGrantActiveSql(d, includeAccessLinks)}
-  union select a.role from resource_acl a join parents p on p.id = a.catalog_id where a.tenant_id = ${d.tenantId} and a.identity_id = ${principal.identityId} and ${d.accessMode} = 'workspace-inherited'
+    d.catalogId ?? sql`(select loc.catalog_id from documents loc where loc.id = ${d.id})`;
+  return sql`${catalogChainSql(catalogId)}
+  select a.role from resource_acl a where a.document_id = ${d.id} and a.user_id = ${principal.userId} and ${documentGrantActiveSql(d, includeAccessLinks)}
+  union select a.role from resource_acl a join parents p on p.id = a.catalog_id where a.user_id = ${principal.userId} and ${d.accessMode} = 'workspace-inherited'
   union select ${spaceMemberRoleSql(principal)} ${spaceMemberJoinSql(principal)}
-    where workspaces.tenant_id = ${d.tenantId} and workspaces.id = ${d.workspaceId} and workspaces.kind = 'team'
+    where workspaces.id = ${d.workspaceId} and workspaces.kind = 'team'
       and ${d.accessMode} = 'workspace-inherited'
       and not ${chainHasRestrictedSql}
       and ${spaceMemberProofSql(principal)}`;
@@ -74,28 +70,22 @@ export function documentGrantActiveSql(
   alias = "a",
 ): SQL<boolean> {
   const grant = sql.identifier(alias);
-  const durable = sql`${grant}.source_share_id is null or exists (select 1 from document_shares source where source.tenant_id = ${grant}.tenant_id and source.id = ${grant}.source_share_id and source.kind = 'invite')`;
+  const durable = sql`${grant}.source_share_id is null or exists (select 1 from document_shares source where source.id = ${grant}.source_share_id and source.kind = 'invite')`;
   if (!includeAccessLinks) return sql`(${durable})`;
-  const grantor = { tenantId: d.tenantId, identityId: sql`source.created_by` };
-  return sql`(${durable} or exists (select 1 from document_shares source where source.tenant_id = ${grant}.tenant_id and source.id = ${grant}.source_share_id and source.kind = 'access' and source.revoked_at is null and source.expires_at > statement_timestamp()
+  const grantor = { userId: sql`source.created_by` };
+  return sql`(${durable} or exists (select 1 from document_shares source where source.id = ${grant}.source_share_id and source.kind = 'access' and source.revoked_at is null and source.expires_at > statement_timestamp()
     and ${documentActionSql(grantor, "share", d, false)} and ${documentActionSql(grantor, "read", d, false)}
     and (source.permission = 'read' or (${documentActionSql(grantor, "write", d, false)} and ${documentActionSql(grantor, "comment", d, false)}))))`;
 }
 
 export function documentActionSql(
-  principal: { tenantId: string | SQLWrapper; identityId: string | SQLWrapper },
+  principal: { userId: number | SQLWrapper },
   action: PermissionAction,
   d: Columns = documentColumns,
   includeAccessLinks = true,
 ): SQL<boolean> {
-  const allowed = roleActionSql(
-    d.tenantId,
-    d.workspaceId,
-    "document",
-    sql`grant_roles.role`,
-    action,
-  );
-  return sql<boolean>`(${d.tenantId} = ${principal.tenantId} and ${subjectActiveSql(principal)} and exists (select 1 from (${documentRolesSql(principal, d, includeAccessLinks)}) grant_roles where ${allowed}))`;
+  const allowed = roleActionSql(d.workspaceId, "document", sql`grant_roles.role`, action);
+  return sql<boolean>`(${subjectActiveSql(principal)} and exists (select 1 from (${documentRolesSql(principal, d, includeAccessLinks)}) grant_roles where ${allowed}))`;
 }
 
 export async function hasDocumentPermission(
@@ -111,36 +101,30 @@ export async function hasDocumentPermission(
       roles: sql<string[]>`array(select role from (${documentRolesSql(principal)}) granted)`,
     })
     .from(documents)
-    .where(and(eq(documents.tenantId, principal.tenantId), eq(documents.id, documentId)))
+    .where(and(eq(documents.id, documentId)))
     .limit(1);
   if (!row || !row.active) return false;
-  const engine = await policyEnforcer(
-    await loadPolicyOverrides(db, principal.tenantId, row.workspaceId),
-  );
+  const engine = await policyEnforcer(await loadPolicyOverrides(db, row.workspaceId));
   return engine.enforce(row.roles, "document", action);
 }
 
-function documentManagerExistsSql(tenantId: string) {
-  const subject = { tenantId, identityId: sql`manager.identity_id` };
+function documentManagerExistsSql() {
+  const subject = { userId: sql`manager.user_id` };
   return sql<boolean>`exists (select 1 from (
-      select identity_id from resource_acl where tenant_id = ${tenantId}
-      union select owner_identity_id from workspaces where tenant_id = ${tenantId}
-      union select created_by from workspaces where tenant_id = ${tenantId} and kind = 'personal'
-    ) manager where manager.identity_id not in ('system', 'migration')
+      select user_id from resource_acl
+      union select owner_user_id from workspaces
+      union select created_by from workspaces where kind = 'personal'
+    ) manager where manager.user_id is not null
       and ${documentActionSql(subject, "read")} and ${documentActionSql(subject, "manage")})`;
 }
 
 // Check the resulting policy inside the authorization mutation transaction. Candidates
-// include legacy identities without a profile, but exclude non-login system actors.
-export async function requireDocumentManager(
-  db: Pick<Database, "select">,
-  tenantId: string,
-  documentId: string,
-) {
+// Every business subject resolves to an active local user.
+export async function requireDocumentManager(db: Pick<Database, "select">, documentId: string) {
   const [row] = await db
-    .select({ manageable: documentManagerExistsSql(tenantId) })
+    .select({ manageable: documentManagerExistsSql() })
     .from(documents)
-    .where(and(eq(documents.tenantId, tenantId), eq(documents.id, documentId)));
+    .where(and(eq(documents.id, documentId)));
   if (!row?.manageable)
     throw new DomainError(
       "CONFLICT",
@@ -150,19 +134,12 @@ export async function requireDocumentManager(
 
 export async function requireWorkspaceDocumentManagers(
   db: Pick<Database, "select">,
-  tenantId: string,
   workspaceId: string,
 ) {
   const [unmanaged] = await db
     .select({ id: documents.id })
     .from(documents)
-    .where(
-      and(
-        eq(documents.tenantId, tenantId),
-        eq(documents.workspaceId, workspaceId),
-        sql`not ${documentManagerExistsSql(tenantId)}`,
-      ),
-    )
+    .where(and(eq(documents.workspaceId, workspaceId), sql`not ${documentManagerExistsSql()}`))
     .limit(1);
   if (unmanaged) throw new DomainError("CONFLICT", "此操作会使文档失去管理员，请先调整文档授权");
 }
@@ -179,49 +156,42 @@ export const ACL_KEY_VERSION = "acl-keys-v2";
  * 范围的查询键从 O(文档) 降到 O(空间)。键只是可读正文的召回投影，判权仍以服务端当前关系为准。
  */
 export function documentAclKeysSql(
-  tenantId: string | SQLWrapper,
   d: Record<
     "documentId" | "workspaceId" | "catalogId" | "accessMode" | "workspaceKind" | "personalOwnerId",
     SQLWrapper | string
   >,
 ): SQL<string[]> {
-  return sql<string[]>`(${catalogChainSql(tenantId, d.catalogId)}
+  return sql<string[]>`(${catalogChainSql(d.catalogId)}
     select array[concat('document:', ${d.documentId})]
       || case when ${d.accessMode} = 'workspace-inherited' and ${d.workspaceKind} = 'team'
                 and not ${chainHasRestrictedSql}
               then array[concat('space:', ${d.workspaceId})] else array[]::text[] end
       || case when ${d.workspaceKind} = 'personal'
                 and ${d.personalOwnerId} is not null
-                -- 与包内 validAclKeys 的键格式一致：含 : 或空白的身份 id 不签主体键，退回文档键。
-                and ${d.personalOwnerId} ~ '^[^[:space:]:]{1,160}$'
               then array[concat('user:', ${d.personalOwnerId})] else array[]::text[] end)`;
 }
 
 /** 索引 Worker 盖章用：单篇文档的载荷授权键，与检索侧走同一条 SQL 判定。 */
 export async function loadDocumentAclKeys(
   db: Pick<Database, "select">,
-  tenantId: string,
   documentId: string,
 ): Promise<string[]> {
   const [row] = await db
     .select({
-      keys: documentAclKeysSql(tenantId, {
+      keys: documentAclKeysSql({
         documentId: documents.id,
         workspaceId: documents.workspaceId,
         catalogId: documents.catalogId,
         accessMode: documents.accessMode,
         workspaceKind: workspaces.kind,
         personalOwnerId: sql<
-          string | null
+          number | null
         >`case when ${workspaces.kind} = 'personal' then ${workspaces.createdBy} else null end`,
       }),
     })
     .from(documents)
-    .innerJoin(
-      workspaces,
-      and(eq(workspaces.tenantId, documents.tenantId), eq(workspaces.id, documents.workspaceId)),
-    )
-    .where(and(eq(documents.tenantId, tenantId), eq(documents.id, documentId)))
+    .innerJoin(workspaces, and(eq(workspaces.id, documents.workspaceId)))
+    .where(and(eq(documents.id, documentId)))
     .limit(1);
   return row?.keys ?? [];
 }
@@ -258,25 +228,14 @@ export async function heldAclGroupKeys(
     .from(workspaces)
     .leftJoin(
       resourceAcl,
-      and(
-        eq(resourceAcl.tenantId, workspaces.tenantId),
-        eq(resourceAcl.workspaceId, workspaces.id),
-        eq(resourceAcl.identityId, principal.identityId),
-      ),
+      and(eq(resourceAcl.workspaceId, workspaces.id), eq(resourceAcl.userId, principal.userId)),
     )
     .where(
       and(
-        eq(workspaces.tenantId, principal.tenantId),
         eq(workspaces.kind, "team"),
         spaceMemberProofSql(principal),
-        roleActionSql(
-          principal.tenantId,
-          workspaces.id,
-          "document",
-          spaceMemberRoleSql(principal),
-          action,
-        ),
+        roleActionSql(workspaces.id, "document", spaceMemberRoleSql(principal), action),
       ),
     );
-  return new Set([...rows.map((row) => `space:${row.id}`), `user:${principal.identityId}`]);
+  return new Set([...rows.map((row) => `space:${row.id}`), `user:${principal.userId}`]);
 }

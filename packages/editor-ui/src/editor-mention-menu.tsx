@@ -139,11 +139,13 @@ export function EditorMentionMenu() {
             members
               .filter(
                 (m) =>
-                  /^[A-Za-z0-9._:@-]{1,256}$/.test(m.identityId) &&
+                  Number.isSafeInteger(m.userId) &&
+                  m.userId > 0 &&
+                  m.userId <= 2147483647 &&
                   m.displayName.trim().length > 0 &&
                   m.displayName.length <= 80,
               )
-              .map((m) => [m.identityId, m]),
+              .map((m) => [m.userId, m]),
           );
           setResult({ key: requestKey, members: [...unique.values()].slice(0, 20) });
         })
@@ -165,10 +167,7 @@ export function EditorMentionMenu() {
       if (
         controller.editor.state.doc.textBetween(trigger.from, trigger.to, "", "\uFFFC") !==
           `@${trigger.query}` ||
-        !controller.insertMention(
-          { identityId: member.identityId, label: member.displayName },
-          trigger,
-        )
+        !controller.insertMention({ userId: member.userId, label: member.displayName }, trigger)
       ) {
         hostServices.reportError?.(new Error("提及位置已变化，请重新选择成员。"));
       }
@@ -241,7 +240,7 @@ export function EditorMentionMenu() {
       <div id={id} role="listbox" aria-label="提及成员">
         {members.map((member, position) => (
           <button
-            key={member.identityId}
+            key={member.userId}
             id={`${id}-${position}`}
             type="button"
             role="option"

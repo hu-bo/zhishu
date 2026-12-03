@@ -489,16 +489,16 @@ export function useListWorkspaceMembers<TData = Awaited<ReturnType<typeof listWo
 
 
 export const getSetWorkspaceMemberUrl = (workspaceId: string,
-    identityId: string,) => {
+    userId: number,) => {
 
 
 
 
-  return `/api/knowledge/workspaces/${workspaceId}/members/${identityId}`
+  return `/api/knowledge/workspaces/${workspaceId}/members/${userId}`
 }
 
 export const setWorkspaceMember = async (workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody: SetWorkspaceMemberBody, options?: Parameters<typeof apiFetch>[1]): Promise<SetWorkspaceMember200> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -515,7 +515,7 @@ export const setWorkspaceMember = async (workspaceId: string,
     }
     return headers;
   };
-return apiFetch<SetWorkspaceMember200>(getSetWorkspaceMemberUrl(workspaceId,identityId),
+return apiFetch<SetWorkspaceMember200>(getSetWorkspaceMemberUrl(workspaceId,userId),
   {
     ...options,
     method: 'PUT',
@@ -529,32 +529,32 @@ return apiFetch<SetWorkspaceMember200>(getSetWorkspaceMemberUrl(workspaceId,iden
 
 
 export const getSetWorkspaceMemberQueryKey = (workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody?: BodyType<SetWorkspaceMemberBody>,) => {
     return [
-    'PUT', `/api/knowledge/workspaces/${workspaceId}/members/${identityId}`, setWorkspaceMemberBody
+    'PUT', `/api/knowledge/workspaces/${workspaceId}/members/${userId}`, setWorkspaceMemberBody
     ] as const;
     }
 
 
 export const getSetWorkspaceMemberQueryOptions = <TData = Awaited<ReturnType<typeof setWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody: BodyType<SetWorkspaceMemberBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getSetWorkspaceMemberQueryKey(workspaceId,identityId,setWorkspaceMemberBody);
+  const queryKey =  queryOptions?.queryKey ?? getSetWorkspaceMemberQueryKey(workspaceId,userId,setWorkspaceMemberBody);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof setWorkspaceMember>>> = ({ signal }) => setWorkspaceMember(workspaceId,identityId,setWorkspaceMemberBody, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof setWorkspaceMember>>> = ({ signal }) => setWorkspaceMember(workspaceId,userId,setWorkspaceMemberBody, { signal, ...requestOptions });
 
 
 
 
 
-   return  { queryKey, queryFn, enabled: workspaceId !== null && workspaceId !== undefined && identityId !== null && identityId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+   return  { queryKey, queryFn, enabled: workspaceId !== null && workspaceId !== undefined && userId !== null && userId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
 }
 
 export type SetWorkspaceMemberQueryResult = NonNullable<Awaited<ReturnType<typeof setWorkspaceMember>>>
@@ -563,7 +563,7 @@ export type SetWorkspaceMemberQueryError = ErrorType<ErrorResponse>
 
 export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody: BodyType<SetWorkspaceMemberBody>, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof setWorkspaceMember>>,
@@ -575,7 +575,7 @@ export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorks
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody: BodyType<SetWorkspaceMemberBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof setWorkspaceMember>>,
@@ -587,19 +587,19 @@ export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorks
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody: BodyType<SetWorkspaceMemberBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 
 export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string,
+    userId: number,
     setWorkspaceMemberBody: BodyType<SetWorkspaceMemberBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getSetWorkspaceMemberQueryOptions(workspaceId,identityId,setWorkspaceMemberBody,options)
+  const queryOptions = getSetWorkspaceMemberQueryOptions(workspaceId,userId,setWorkspaceMemberBody,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
@@ -612,18 +612,18 @@ export function useSetWorkspaceMember<TData = Awaited<ReturnType<typeof setWorks
 
 
 export const getRemoveWorkspaceMemberUrl = (workspaceId: string,
-    identityId: string,) => {
+    userId: number,) => {
 
 
 
 
-  return `/api/knowledge/workspaces/${workspaceId}/members/${identityId}`
+  return `/api/knowledge/workspaces/${workspaceId}/members/${userId}`
 }
 
 export const removeWorkspaceMember = async (workspaceId: string,
-    identityId: string, options?: Parameters<typeof apiFetch>[1]): Promise<RemoveWorkspaceMember204> => {
+    userId: number, options?: Parameters<typeof apiFetch>[1]): Promise<RemoveWorkspaceMember204> => {
 
-  return apiFetch<RemoveWorkspaceMember204>(getRemoveWorkspaceMemberUrl(workspaceId,identityId),
+  return apiFetch<RemoveWorkspaceMember204>(getRemoveWorkspaceMemberUrl(workspaceId,userId),
   {
     ...options,
     method: 'DELETE'
@@ -637,30 +637,30 @@ export const removeWorkspaceMember = async (workspaceId: string,
 
 
 export const getRemoveWorkspaceMemberQueryKey = (workspaceId: string,
-    identityId: string,) => {
+    userId: number,) => {
     return [
-    'DELETE', `/api/knowledge/workspaces/${workspaceId}/members/${identityId}`
+    'DELETE', `/api/knowledge/workspaces/${workspaceId}/members/${userId}`
     ] as const;
     }
 
 
 export const getRemoveWorkspaceMemberQueryOptions = <TData = Awaited<ReturnType<typeof removeWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(workspaceId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getRemoveWorkspaceMemberQueryKey(workspaceId,identityId);
+  const queryKey =  queryOptions?.queryKey ?? getRemoveWorkspaceMemberQueryKey(workspaceId,userId);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof removeWorkspaceMember>>> = ({ signal }) => removeWorkspaceMember(workspaceId,identityId, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof removeWorkspaceMember>>> = ({ signal }) => removeWorkspaceMember(workspaceId,userId, { signal, ...requestOptions });
 
 
 
 
 
-   return  { queryKey, queryFn, enabled: workspaceId !== null && workspaceId !== undefined && identityId !== null && identityId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+   return  { queryKey, queryFn, enabled: workspaceId !== null && workspaceId !== undefined && userId !== null && userId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
 }
 
 export type RemoveWorkspaceMemberQueryResult = NonNullable<Awaited<ReturnType<typeof removeWorkspaceMember>>>
@@ -669,7 +669,7 @@ export type RemoveWorkspaceMemberQueryError = ErrorType<ErrorResponse>
 
 export function useRemoveWorkspaceMember<TData = Awaited<ReturnType<typeof removeWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>> & Pick<
+    userId: number, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof removeWorkspaceMember>>,
           TError,
@@ -680,7 +680,7 @@ export function useRemoveWorkspaceMember<TData = Awaited<ReturnType<typeof remov
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useRemoveWorkspaceMember<TData = Awaited<ReturnType<typeof removeWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>> & Pick<
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof removeWorkspaceMember>>,
           TError,
@@ -691,17 +691,17 @@ export function useRemoveWorkspaceMember<TData = Awaited<ReturnType<typeof remov
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useRemoveWorkspaceMember<TData = Awaited<ReturnType<typeof removeWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 
 export function useRemoveWorkspaceMember<TData = Awaited<ReturnType<typeof removeWorkspaceMember>>, TError = ErrorType<ErrorResponse>>(
  workspaceId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeWorkspaceMember>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getRemoveWorkspaceMemberQueryOptions(workspaceId,identityId,options)
+  const queryOptions = getRemoveWorkspaceMemberQueryOptions(workspaceId,userId,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

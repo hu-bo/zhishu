@@ -6,15 +6,13 @@ export function rootCatalogId(workspaceId: string): string {
 /** Idempotent root provisioning; safe on every workspace materialization path. */
 export async function ensureRootCatalog(
   db: Pick<Database, "insert">,
-  tenantId: string,
   workspaceId: string,
-  createdBy = "system",
+  createdBy: number,
 ): Promise<string> {
   const id = rootCatalogId(workspaceId);
   await db
     .insert(catalogs)
     .values({
-      tenantId,
       id,
       workspaceId,
       parentId: null,

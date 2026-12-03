@@ -2,7 +2,7 @@ import { Value } from "@sinclair/typebox/value";
 import {
   CURRENT_DOCUMENT_SCHEMA_VERSION,
   CALLOUT_DOCUMENT_SCHEMA_VERSION,
-  MENTION_DOCUMENT_SCHEMA_VERSION,
+  LOCAL_USER_DOCUMENT_SCHEMA_VERSION,
   MATHEMATICS_DOCUMENT_SCHEMA_VERSION,
   DocumentBlockSchema,
   DocumentContentSchema,
@@ -393,12 +393,12 @@ export function validateDocumentContentForSchemaVersion(
         ),
       );
     }
-    if (record.type === "mention" && schemaVersion < MENTION_DOCUMENT_SCHEMA_VERSION)
+    if (record.type === "mention" && schemaVersion < LOCAL_USER_DOCUMENT_SCHEMA_VERSION)
       issues.push(
         issue(
           "unknown-extension",
           path,
-          `Member mentions require document schema version ${MENTION_DOCUMENT_SCHEMA_VERSION}.`,
+          `Member mentions require document schema version ${LOCAL_USER_DOCUMENT_SCHEMA_VERSION}.`,
           false,
         ),
       );

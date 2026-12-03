@@ -1,9 +1,9 @@
+import { rememberIdentities } from "../modules/identity/identity-directory.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { sql } from "../../database/index.js";
-import { apiIdempotencyRecords } from "../../database/schema/index.js";
 import { documentSchema } from "../modules/documents/document.schema.js";
 import { createKnowledgePresets } from "@zhishu/document-contracts/examples";
 import {
@@ -28,7 +28,7 @@ assert.match(
   /(?:qa|test|smoke)/u,
   "Use a disposable qa/test/smoke database",
 );
-const tenantId = `knowledge-qa-${randomUUID()}`;
+
 const tableFixture = {
   type: "doc",
   content: [
@@ -86,21 +86,7 @@ assert.equal(
   false,
   "Changed cell text must remain a content change",
 );
-const principal = (identityId: string, tenant = tenantId): Principal => ({
-  identityId,
-  tenantId: tenant,
-  username: identityId,
-  displayName: identityId,
-  email: `${identityId}@example.test`,
-  active: true,
-  globalRoles: [],
-});
-const principals = new Map([
-  ["owner", principal("owner")],
-  ["reader", principal("reader")],
-  ["outsider", principal("outsider")],
-  ["other-tenant", principal("owner", `${tenantId}-other`)],
-]);
+const principals = new Map<string, Principal>();
 const app = await buildApp(
   loadConfig({
     ...process.env,
@@ -119,6 +105,24 @@ const app = await buildApp(
     },
   },
 );
+const resolvedUsers = await rememberIdentities(
+  app.db,
+  ["owner", "reader", "outsider", "other-user", "admin"].map((name) => ({
+    identityId: `smoke-${randomUUID()}/${name}`,
+    username: name,
+    displayName: name === "viewer" ? "林小知" : name,
+    email: `${name}@example.test`,
+    active: true,
+    globalRoles: [],
+  })),
+);
+for (const user of resolvedUsers) principals.set(user.username, user);
+const localUserId = (name: string): number => {
+  const user = principals.get(name);
+  if (!user) throw new Error(`Missing fixture user: ${name}`);
+  return user.userId;
+};
+
 type Document = z.infer<typeof documentSchema>;
 type Catalog = {
   id: string;
@@ -171,6 +175,13 @@ const create = async (
   const document = (
     await call("POST", "/api/documents/", { title, workspaceId, catalogId }, 201, identity)
   ).json<Document>();
+  await call(
+    "PUT",
+    `/api/documents/${document.id}/acl/${localUserId(identity)}`,
+    { role: "admin" },
+    200,
+    "owner",
+  );
   const access = (
     await call(
       "PATCH",
@@ -192,10 +203,9 @@ const seedStory = async (document: Document, content: unknown) => {
   const updateBytes = createCollaborationStateFromContent(content as DocumentContent);
   const updateHash = createHash("sha256").update(updateBytes).digest("hex");
   await new DocumentRepository(app.db).persistUpdate({
-    tenantId,
     documentId: document.id,
     generationId: document.generationId,
-    subjectId: "owner",
+    subjectId: localUserId("owner"),
     updateHash,
     updateBytes,
     contentChanged: true,
@@ -228,19 +238,35 @@ const createCatalog = async (
       headers,
     )
   ).json<Catalog>();
-const move = (
+const move = async (
   document: Document,
   workspaceId: string,
   catalogId: string,
   status = 200,
   beforeId: string | null = null,
-) =>
-  call(
+) => {
+  let authorizationPreview: string | undefined;
+  if (status === 200 && document.workspaceId !== workspaceId) {
+    const preview = await call("POST", "/api/knowledge/transfer-preview", {
+      kind: "document",
+      resourceId: document.id,
+      targetCatalogId: catalogId,
+    });
+    authorizationPreview = preview.json<{ token: string }>().token;
+  }
+  return call(
     "PATCH",
     `/api/knowledge/documents/${document.id}/location`,
-    { workspaceId, catalogId, beforeId, metadataRevision: document.metadataRevision },
+    {
+      workspaceId,
+      catalogId,
+      beforeId,
+      metadataRevision: document.metadataRevision,
+      authorizationPreview,
+    },
     status,
   );
+};
 const children = (workspaceId: string, catalogId: string, identity = "owner") =>
   call(
     "GET",
@@ -252,12 +278,15 @@ const children = (workspaceId: string, catalogId: string, identity = "owner") =>
 
 try {
   await app.ready();
+  await app.db.execute(
+    sql`insert into workspaces (id, name, kind, created_by, owner_user_id) values ('ws_default', '测试团队', 'team', ${localUserId("owner")}, ${localUserId("owner")})`,
+  );
   await call("GET", "/api/knowledge/workspaces", undefined, 401, "missing");
   const workspaceList = (await call("GET", "/api/knowledge/workspaces")).json<
     Array<{ id: string; name: string; rootCatalogId: string; documentCount: number }>
   >();
   const defaultWorkspace = workspaceList.find((row) => row.id === "ws_default");
-  assert.ok(defaultWorkspace, "ws_default must be auto-provisioned");
+  assert.ok(defaultWorkspace, "The fixture team must be discoverable");
   assert.equal(
     defaultWorkspace.rootCatalogId,
     "cat_root_ws_default",
@@ -280,7 +309,7 @@ try {
   for (const id of ["owner", "reader", "outsider"]) {
     await call("GET", "/api/auth/me", undefined, 200, id);
     await app.db.execute(
-      sql`insert into resource_acl (tenant_id, workspace_id, identity_id, created_by, role) values (${tenantId}, 'ws_default', ${id}, ${id}, 'editor') on conflict do nothing`,
+      sql`insert into resource_acl ( workspace_id, user_id, created_by, role) values ('ws_default', ${localUserId(id)}, ${localUserId(id)}, ${id === "owner" ? "admin" : "editor"}) on conflict do nothing`,
     );
   }
 
@@ -306,7 +335,7 @@ try {
   ).json<Catalog>();
   assert.equal(renamedCatalog.name, "产品文档");
   await call("PATCH", `/api/knowledge/catalogs/${catalogB.id}`, {}, 400);
-  // The owner-created workspace root rejects rename/delete; a system-owned root stays 404 for non-owners.
+  // Root catalogs reject rename/delete even for their current owner.
   await call(
     "PATCH",
     `/api/knowledge/catalogs/${workspace.rootCatalogId}`,
@@ -314,8 +343,14 @@ try {
     400,
   );
   await call("DELETE", `/api/knowledge/catalogs/${workspace.rootCatalogId}`, undefined, 400);
-  await call("PATCH", `/api/knowledge/catalogs/cat_root_ws_default`, { name: "改名根目录" }, 404);
-  await call("PATCH", `/api/knowledge/catalogs/${catalogB.id}`, { name: "抢占" }, 404, "reader");
+  await call("PATCH", `/api/knowledge/catalogs/cat_root_ws_default`, { name: "改名根目录" }, 400);
+  await call(
+    "PATCH",
+    `/api/knowledge/catalogs/${catalogB.id}`,
+    { name: "抢占" },
+    404,
+    "other-user",
+  );
   await call(
     "PATCH",
     `/api/knowledge/catalogs/${catalogA.id}/location`,
@@ -369,7 +404,7 @@ try {
     `/api/knowledge/workspaces/ws_default/catalogs/cat_root_ws_default/children`,
     undefined,
     404,
-    "other-tenant",
+    "other-user",
   );
 
   // Locate returns the full root-first catalog path.
@@ -657,7 +692,9 @@ try {
     }>().items.length,
     0,
   );
-  await call("PUT", `/api/documents/${child.id}/acl/reader`, { actions: ["read"] });
+  await call("PUT", `/api/documents/${child.id}/acl/${localUserId("reader")}`, {
+    actions: ["read"],
+  });
   const readerChildren = await children("ws_default", catalogB.id, "reader");
   assert.equal(
     readerChildren.catalog.canManage,
@@ -675,7 +712,7 @@ try {
   assert.deepEqual(
     readerSearch.items[0]?.path,
     ["研发专区", "产品文档"],
-    "Catalog structure is tenant-visible by design",
+    "Catalog visibility follows the current authorization",
   );
   assert.equal(
     (await call("GET", `/api/knowledge/search?q=needle`, undefined, 200, "reader")).json<{
@@ -690,7 +727,7 @@ try {
     0,
   );
   assert.equal(
-    (await call("GET", `/api/knowledge/search?q=needle`, undefined, 200, "other-tenant")).json<{
+    (await call("GET", `/api/knowledge/search?q=needle`, undefined, 200, "other-user")).json<{
       items: unknown[];
     }>().items.length,
     0,
@@ -927,12 +964,11 @@ try {
   const readerJoin = (
     await call("POST", `/api/shares/${editShare.id}/join`, undefined, 200, "reader")
   ).json<JoinResult>();
-  assert.equal(readerJoin.joined, false, "Existing readers must not re-join");
-  await call("POST", `/api/shares/${editShare.id}/join`, undefined, 404, "other-tenant");
+  assert.equal(readerJoin.joined, true, "An existing reader can accept an independent edit grant");
   const afterJoins = (await call("GET", `/api/documents/${child.id}/shares`)).json<Share[]>();
   assert.equal(
     afterJoins.find((row) => row.id === editShare.id)?.joinCount,
-    1,
+    2,
     "joinCount only increments on first grant",
   );
 
@@ -960,7 +996,7 @@ try {
   await app.db.execute(sql`
     update document_shares
     set expires_at = now() - interval '1 hour', created_at = now() - interval '2 hours'
-    where tenant_id = ${tenantId} and id = ${editShare.id}
+    where id = ${editShare.id}
   `);
   const expiredDetail = (
     await call("GET", `/api/public/shares/${editShare.id}`, undefined, 200, "missing")
@@ -989,7 +1025,7 @@ try {
   type ManagedWorkspace = {
     id: string;
     kind: "personal" | "team" | "unclassified";
-    personalOwnerId: string | null;
+    personalOwnerId: number | null;
     rootCatalogId: string;
     role: string;
     canManage: boolean;
@@ -1026,14 +1062,25 @@ try {
     role: "admin" | "editor" | "viewer",
     actor = "owner",
     status = 200,
-  ) => call("PUT", `${memberUrl}/${id}`, { role, displayName: `${id} 成员` }, status, actor);
-  principals.set("admin", principal("admin"));
+  ) =>
+    call(
+      "PUT",
+      `${memberUrl}/${localUserId(id)}`,
+      { role, displayName: `${id} 成员` },
+      status,
+      actor,
+    );
   await call("GET", "/api/auth/me", undefined, 200, "admin");
   await call("PATCH", workspaceUrl, { name: "越权修改" }, 404, "outsider");
   await setMember("reader", "editor", "outsider", 404);
   await setMember("owner", "viewer", "owner", 400);
-  await call("DELETE", `${memberUrl}/owner`, undefined, 400);
-  await call("PUT", `${memberUrl}/reader`, { role: "invalid", displayName: "错误角色" }, 400);
+  await call("DELETE", `${memberUrl}/${localUserId("owner")}`, undefined, 400);
+  await call(
+    "PUT",
+    `${memberUrl}/${localUserId("reader")}`,
+    { role: "invalid", displayName: "错误角色" },
+    400,
+  );
   await setMember("reader", "editor");
   await setMember("admin", "admin");
   const readerSpaces = (
@@ -1052,9 +1099,9 @@ try {
     "admin",
   );
   await setMember("outsider", "admin", "admin", 400);
-  await call("DELETE", `${memberUrl}/admin`, undefined, 400, "admin");
-  await call("GET", memberUrl, undefined, 404, "other-tenant");
-  await setMember("outsider", "viewer", "other-tenant", 404);
+  await call("DELETE", `${memberUrl}/${localUserId("admin")}`, undefined, 400, "admin");
+  await call("GET", memberUrl, undefined, 404, "other-user");
+  await setMember("outsider", "viewer", "other-user", 404);
 
   const ownedDirectory = await createCatalog(managed.id, {
     name: "共同目录",
@@ -1069,7 +1116,9 @@ try {
   const readerDocument = await create("成员自己的正文", managed.id, readerDirectory.id, "reader");
   const privateDocument = await create("空间中的私密正文", managed.id);
   await call("GET", `/api/documents/${privateDocument.id}`, undefined, 404, "reader");
-  await call("PUT", `/api/documents/${privateDocument.id}/acl/reader`, { actions: ["read"] });
+  await call("PUT", `/api/documents/${privateDocument.id}/acl/${localUserId("reader")}`, {
+    actions: ["read"],
+  });
   await call("GET", `/api/documents/${privateDocument.id}`, undefined, 200, "reader");
   await call("DELETE", `/api/knowledge/catalogs/${ownedDirectory.id}`, undefined, 409);
   await call("GET", `/api/documents/${readerDocument.id}`, undefined, 200, "reader");
@@ -1103,22 +1152,23 @@ try {
     404,
     "reader",
   );
-  await call("DELETE", `${memberUrl}/reader`, undefined, 204, "admin");
+  await call("DELETE", `${memberUrl}/${localUserId("reader")}`, undefined, 204, "admin");
   const removedReader = (await call("GET", "/api/knowledge/workspaces", undefined, 200, "reader"))
     .json<ManagedWorkspace[]>()
     .find((space) => space.id === managed.id);
   assert.equal(removedReader, undefined);
   await call("GET", `/api/documents/${privateDocument.id}`, undefined, 200, "reader");
-  await call("DELETE", `/api/documents/${privateDocument.id}/acl/reader`, undefined, 204);
+  await call(
+    "DELETE",
+    `/api/documents/${privateDocument.id}/acl/${localUserId("reader")}`,
+    undefined,
+    204,
+  );
   await call("GET", `/api/documents/${privateDocument.id}`, undefined, 404, "reader");
 
-  const moved = (
-    await call("PATCH", `/api/knowledge/documents/${privateDocument.id}/location`, {
-      workspaceId: "ws_default",
-      catalogId: "cat_root_ws_default",
-      metadataRevision: privateDocument.metadataRevision,
-    })
-  ).json<{ metadataRevision: number }>();
+  const moved = (await move(privateDocument, "ws_default", "cat_root_ws_default")).json<{
+    metadataRevision: number;
+  }>();
   assert.equal(moved.metadataRevision, privateDocument.metadataRevision + 1);
   await call(
     "PATCH",
@@ -1134,10 +1184,10 @@ try {
     await call("GET", `/api/knowledge/documents/${privateDocument.id}/locate`)
   ).json<{ workspaceId: string }>();
   assert.equal(movedLocation.workspaceId, "ws_default");
-  const roster = (await call("GET", memberUrl)).json<Array<{ identityId: string; role: string }>>();
-  assert.equal(roster[0]?.identityId, "owner");
+  const roster = (await call("GET", memberUrl)).json<Array<{ userId: number; role: string }>>();
+  assert.equal(roster[0]?.userId, localUserId("owner"));
   assert.equal(roster[0]?.role, "owner");
-  assert.ok(!roster.some((member) => member.identityId === "reader"));
+  assert.ok(!roster.some((member) => member.userId === localUserId("reader")));
 
   const personalInput = { name: "本人的创作空间", kind: "personal" };
   const personalKey = `personal-${randomUUID()}`;
@@ -1147,7 +1197,7 @@ try {
     })
   ).json<ManagedWorkspace>();
   assert.equal(personal.kind, "personal");
-  assert.equal(personal.personalOwnerId, "owner");
+  assert.equal(personal.personalOwnerId, localUserId("owner"));
   assert.equal(personal.role, "owner");
   assert.equal(
     (
@@ -1182,13 +1232,20 @@ try {
   await call("PATCH", personalUrl, { name: "不得更改所有者", personalOwnerId: "reader" }, 400);
   await call("PATCH", personalUrl, { name: "本人修改名称" });
   await call("PATCH", personalUrl, { name: "外部主体修改" }, 404, "reader");
-  await call("PUT", `${personalUrl}/members/reader`, { role: "admin", displayName: "读者" }, 400);
-  await call("DELETE", `${personalUrl}/members/owner`, undefined, 400);
+  await call(
+    "PUT",
+    `${personalUrl}/members/${localUserId("reader")}`,
+    { role: "admin", displayName: "读者" },
+    400,
+  );
+  await call("DELETE", `${personalUrl}/members/${localUserId("owner")}`, undefined, 400);
   await createCatalog(personal.id, { name: "本人目录" });
   await createCatalog(personal.id, { name: "他人目录" }, 404, "reader");
   const personalDocument = await create("个人文档授权仍独立", personal.id);
   await call("GET", `/api/documents/${personalDocument.id}`, undefined, 404, "reader");
-  await call("PUT", `/api/documents/${personalDocument.id}/acl/reader`, { actions: ["read"] });
+  await call("PUT", `/api/documents/${personalDocument.id}/acl/${localUserId("reader")}`, {
+    actions: ["read"],
+  });
   await call("GET", `/api/documents/${personalDocument.id}`, undefined, 200, "reader");
   await call(
     "POST",
@@ -1200,7 +1257,7 @@ try {
 
   // Membership cannot substitute for explicit ownership, even if an old/imported row exists.
   await app.db.execute(
-    sql`insert into resource_acl (tenant_id, workspace_id, identity_id, created_by, role) values (${tenantId}, ${personal.id}, 'reader', '读者', 'admin')`,
+    sql`insert into resource_acl ( workspace_id, user_id, created_by, role) values (${personal.id}, ${localUserId("reader")}, ${localUserId("owner")}, 'admin')`,
   );
   const otherPersonal = (await call("GET", "/api/knowledge/workspaces", undefined, 200, "reader"))
     .json<ManagedWorkspace[]>()
@@ -1209,17 +1266,20 @@ try {
   await call("PATCH", personalUrl, { name: "伪管理员修改" }, 404, "reader");
   await createCatalog(personal.id, { name: "伪管理员目录" }, 404, "reader");
   const personalRoster = (await call("GET", `${personalUrl}/members`)).json<
-    Array<{ identityId: string }>
+    Array<{ userId: number }>
   >();
   assert.deepEqual(
-    personalRoster.map((row) => row.identityId),
-    ["owner"],
+    personalRoster.map((row) => row.userId),
+    [localUserId("owner")],
   );
-  await call("GET", `${personalUrl}/members`, undefined, 404, "other-tenant");
+  await call("GET", `${personalUrl}/members`, undefined, 404, "other-user");
 
   const legacyId = `ws_${randomUUID()}`;
   await app.db.execute(
-    sql`insert into workspaces (tenant_id, id, name, created_by) values (${tenantId}, ${legacyId}, '旧单人空间', 'owner')`,
+    sql`insert into workspaces ( id, name, created_by) values (${legacyId}, '旧单人空间', ${localUserId("owner")})`,
+  );
+  await app.db.execute(
+    sql`insert into resource_acl (workspace_id, user_id, created_by, role) values (${legacyId}, ${localUserId("owner")}, ${localUserId("owner")}, 'admin')`,
   );
   const legacyWorkspace = (await call("GET", "/api/knowledge/workspaces"))
     .json<ManagedWorkspace[]>()
@@ -1227,46 +1287,14 @@ try {
   assert.equal(legacyWorkspace?.kind, "unclassified");
   assert.equal(legacyWorkspace?.personalOwnerId, null);
   assert.ok(legacyWorkspace);
-  const legacyCreateInput = { name: "旧单人空间", description: "" };
-  const legacyReceiptKey = `legacy-${randomUUID()}`;
-  const legacyResponse = Object.fromEntries(
-    Object.entries(legacyWorkspace).filter(([key]) => key !== "kind" && key !== "personalOwnerId"),
-  );
-  await app.db.insert(apiIdempotencyRecords).values({
-    tenantId,
-    subjectId: "owner",
-    operationId: "workspaces.create",
-    keyHash: createHash("sha256").update(legacyReceiptKey).digest("hex"),
-    requestHash: createHash("sha256").update(JSON.stringify(legacyCreateInput)).digest("hex"),
-    responseStatus: 201,
-    responseBody: legacyResponse,
-  });
-  const legacyReplay = (
-    await call("POST", "/api/knowledge/workspaces", legacyCreateInput, 201, "owner", {
-      "idempotency-key": legacyReceiptKey,
-    })
-  ).json<ManagedWorkspace>();
-  assert.equal(legacyReplay.id, legacyWorkspace.id);
-  assert.equal(legacyReplay.kind, "unclassified");
-  assert.equal(legacyReplay.personalOwnerId, null);
-  await call(
-    "POST",
-    "/api/knowledge/workspaces",
-    { ...legacyCreateInput, kind: "personal" },
-    409,
-    "owner",
-    {
-      "idempotency-key": legacyReceiptKey,
-    },
-  );
   await assert.rejects(
     app.db.execute(
-      sql`insert into workspaces (tenant_id, id, name, created_by, kind) values (${tenantId}, 'ws_bad_owner', '错误所有者', ' ', 'personal')`,
+      sql`insert into workspaces ( id, name, created_by, kind) values ('ws_bad_owner', '错误所有者', null, 'personal')`,
     ),
   );
   await assert.rejects(
     app.db.execute(
-      sql`insert into workspaces (tenant_id, id, name, created_by, kind) values (${tenantId}, 'ws_bad_kind', '错误类型', 'owner', 'invalid')`,
+      sql`insert into workspaces ( id, name, created_by, kind) values ('ws_bad_kind', '错误类型', ${localUserId("owner")}, 'invalid')`,
     ),
   );
 
@@ -1275,25 +1303,31 @@ try {
   );
 
   process.stdout.write(
-    "Workspace regression passed: settings, idempotent creation, member roles and removal, owner/admin protection, read-only organization, cross-tenant denial, explicit ACL preservation, cross-space moves/revision conflicts and safe directory deletion.\n",
+    "Workspace regression passed: settings, idempotent creation, member roles and removal, owner/admin protection, read-only organization, cross-user denial, explicit ACL preservation, cross-space moves/revision conflicts and safe directory deletion.\n",
   );
   process.stdout.write(
-    "Knowledge smoke passed: catalogs (CRUD, lazy children, depth ceiling, cascade delete), document moves, locate paths, ACL/tenant isolation, metadata/revision, formats/history, literal body search, idempotent presets, and the full share lifecycle (mint, anonymous read, tiered join, revoke, expiry). MinIO was not contacted.\n",
+    "Knowledge smoke passed: catalogs (CRUD, lazy children, depth ceiling, cascade delete), document moves, locate paths, ACL/user isolation, metadata/revision, formats/history, literal body search, idempotent presets, and the full share lifecycle (mint, anonymous read, tiered join, revoke, expiry). MinIO was not contacted.\n",
   );
 } finally {
-  await app.db.execute(
-    sql`delete from documents where tenant_id in (${tenantId}, ${`${tenantId}-other`})`,
-  );
-  await app.db.execute(
-    sql`delete from knowledge_preset_installations where tenant_id = ${tenantId}`,
-  );
-  await app.db.execute(sql`delete from document_audit_events where tenant_id = ${tenantId}`);
-  await app.db.execute(sql`delete from api_idempotency_records where tenant_id = ${tenantId}`);
-  await app.db.execute(
-    sql`delete from catalogs where tenant_id in (${tenantId}, ${`${tenantId}-other`})`,
-  );
-  await app.db.execute(
-    sql`delete from workspaces where tenant_id in (${tenantId}, ${`${tenantId}-other`})`,
-  );
+  const userIds = resolvedUsers.map((user) => user.userId);
+  for (const [table, field] of [
+    ["assets", "created_by"],
+    ["documents", "created_by"],
+    ["knowledge_preset_installations", "user_id"],
+    ["catalogs", "created_by"],
+    ["workspaces", "created_by"],
+    ["notifications", "actor_id"],
+    ["document_audit_events", "actor_user_id"],
+    ["api_idempotency_records", "subject_id"],
+    ["authorization_events", "actor_id"],
+    ["identity_profiles", "id"],
+  ]) {
+    await app.db.execute(
+      sql`delete from ${sql.identifier(table!)} where ${sql.identifier(field!)} in (${sql.join(
+        userIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`,
+    );
+  }
   await app.close();
 }

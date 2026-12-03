@@ -2,7 +2,7 @@ import {
   DATABASE_CONNECT_TIMEOUT_MS,
   DATABASE_POOL_MAX,
   DATABASE_QUERY_TIMEOUT_MS,
-  TENANT_MAX_ASSET_BYTES,
+  MAX_ASSET_BYTES,
   loadConfig,
 } from "../config.js";
 import { createDatabase, createPool } from "../../database/index.js";
@@ -31,7 +31,7 @@ try {
   await storage.initialize();
   const service = new AssetService(new AssetRepository(createDatabase(pool)), storage, {
     maxBytes: 10_485_760,
-    maxTenantBytes: TENANT_MAX_ASSET_BYTES,
+    maxTotalBytes: MAX_ASSET_BYTES,
     uploadTtlSeconds: 3_600, // 1 hour
     accessUrlTtlSeconds: 60,
     orphanRetentionSeconds: 86_400,

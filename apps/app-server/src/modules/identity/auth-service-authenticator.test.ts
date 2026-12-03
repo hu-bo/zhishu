@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { AuthServiceError, type AuthServiceIdentity } from "@nova/casdoor/server/auth-service";
 import {
   AuthServiceIdentityService,
-  principalFromVerifiedIdentity,
+  identityFromVerifiedIdentity,
   type AuthServiceConfigFields,
 } from "./auth-service-authenticator.js";
 import { DomainError } from "../../shared/domain-error.js";
@@ -32,12 +32,11 @@ function stubVerifier(result: "valid" | "invalid" | "unavailable", signal?: () =
 }
 
 test("maps an Auth Service identity to a Zhishu principal with only the baseline role", () => {
-  const principal = principalFromVerifiedIdentity(
+  const principal = identityFromVerifiedIdentity(
     verifiedIdentity({ roles: ["admin", "root", "editor"] }),
   );
   assert.deepEqual(principal, {
     identityId: "zhishu/alice",
-    tenantId: "zhishu",
     username: "alice",
     displayName: "Alice",
     email: "",
@@ -47,16 +46,15 @@ test("maps an Auth Service identity to a Zhishu principal with only the baseline
 });
 
 test("tolerates identity ids without an organization separator", () => {
-  const principal = principalFromVerifiedIdentity(
+  const principal = identityFromVerifiedIdentity(
     verifiedIdentity({ identityId: "solo", displayName: "" }),
   );
-  assert.equal(principal.tenantId, "solo");
   assert.equal(principal.username, "solo");
   assert.equal(principal.displayName, "solo");
 });
 
 test("carries the inactive flag through for the guard to reject", () => {
-  assert.equal(principalFromVerifiedIdentity(verifiedIdentity({ active: false })).active, false);
+  assert.equal(identityFromVerifiedIdentity(verifiedIdentity({ active: false })).active, false);
 });
 
 test("authenticates JWT-bearing bearer headers with dots", async () => {

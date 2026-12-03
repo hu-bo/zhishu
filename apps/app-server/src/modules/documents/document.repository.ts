@@ -109,8 +109,7 @@ type DocumentAuditExecutor = Pick<Database, "insert">;
 async function insertDocumentAudit(
   executor: DocumentAuditExecutor,
   input: {
-    tenantId: string;
-    actorIdentityId: string;
+    actorUserId: number;
     action: DocumentAuditAction;
     resourceId: string;
     generationId?: string;
@@ -119,8 +118,7 @@ async function insertDocumentAudit(
   },
 ): Promise<void> {
   await executor.insert(documentAuditEvents).values({
-    tenantId: input.tenantId,
-    actorIdentityId: input.actorIdentityId,
+    actorUserId: input.actorUserId,
     action: input.action,
     resourceId: input.resourceId,
     generationId: input.generationId ?? null,
@@ -134,7 +132,6 @@ type MigrationSnapshotExecutor = Pick<Database, "insert">;
 async function insertMigrationSnapshots(
   executor: MigrationSnapshotExecutor,
   input: {
-    tenantId: string;
     documentId: string;
     migrationId?: string;
     stepSnapshots?: readonly ContentMigrationStepSnapshot[];
@@ -143,7 +140,6 @@ async function insertMigrationSnapshots(
   if (!input.migrationId || !input.stepSnapshots?.length) return;
   await executor.insert(documentMigrationSnapshots).values(
     input.stepSnapshots.map((step, stepIndex) => ({
-      tenantId: input.tenantId,
       documentId: input.documentId,
       migrationId: input.migrationId!,
       stepIndex,
@@ -167,7 +163,7 @@ function parseDocumentVersionKind(kind: string): DocumentVersion["kind"] {
 
 export type ActiveDocument = {
   id: string;
-  tenantId: string;
+
   title: string;
   workspaceId?: string;
   catalogId?: string;
@@ -182,7 +178,7 @@ export type ActiveDocument = {
   canMove?: boolean;
   canShare?: boolean;
   canExport?: boolean;
-  createdBy: string;
+  createdBy: number;
   schemaVersion: number;
   extensions: Array<{ name: string; version: string; required: boolean }>;
   generationId: string;
@@ -215,9 +211,8 @@ function parseStoredActiveDocument(value: Record<string, unknown>): ActiveDocume
   const updatedAt = new Date(String(value.updatedAt));
   if (
     typeof value.id !== "string" ||
-    typeof value.tenantId !== "string" ||
     typeof value.title !== "string" ||
-    typeof value.createdBy !== "string" ||
+    typeof value.createdBy !== "number" ||
     typeof value.schemaVersion !== "number" ||
     !Array.isArray(value.extensions) ||
     typeof value.generationId !== "string" ||
@@ -230,7 +225,6 @@ function parseStoredActiveDocument(value: Record<string, unknown>): ActiveDocume
   }
   return {
     id: value.id,
-    tenantId: value.tenantId,
     title: value.title,
     workspaceId: typeof value.workspaceId === "string" ? value.workspaceId : "ws_default",
     catalogId: typeof value.catalogId === "string" ? value.catalogId : "",
@@ -261,7 +255,7 @@ function parseStoredDocumentVersion(value: Record<string, unknown>): DocumentVer
     typeof value.name !== "string" ||
     (value.kind !== "named" && value.kind !== "automatic") ||
     typeof value.durableSeq !== "number" ||
-    typeof value.createdBy !== "string" ||
+    typeof value.createdBy !== "number" ||
     Number.isNaN(createdAt.getTime())
   ) {
     throw new Error("Stored document version response is invalid");
@@ -323,23 +317,19 @@ function parseStoredVersionRestoreResponse(value: Record<string, unknown>): {
 async function loadIdempotencyReplay<T>(
   tx: IdempotencyExecutor,
   input: {
-    tenantId: string;
-    subjectId: string;
+    subjectId: number;
     idempotency: DocumentIdempotency;
   },
   parseResponse: (value: Record<string, unknown>) => T,
 ): Promise<T | null> {
   const keyHash = createHash("sha256").update(input.idempotency.key).digest("hex");
-  const lockKey = [input.tenantId, input.subjectId, input.idempotency.operationId, keyHash].join(
-    ":",
-  );
+  const lockKey = [input.subjectId, input.idempotency.operationId, keyHash].join(":");
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 718269))`);
   const [record] = await tx
     .select()
     .from(apiIdempotencyRecords)
     .where(
       and(
-        eq(apiIdempotencyRecords.tenantId, input.tenantId),
         eq(apiIdempotencyRecords.subjectId, input.subjectId),
         eq(apiIdempotencyRecords.operationId, input.idempotency.operationId),
         eq(apiIdempotencyRecords.keyHash, keyHash),
@@ -353,7 +343,6 @@ async function loadIdempotencyReplay<T>(
       .delete(apiIdempotencyRecords)
       .where(
         and(
-          eq(apiIdempotencyRecords.tenantId, input.tenantId),
           eq(apiIdempotencyRecords.subjectId, input.subjectId),
           eq(apiIdempotencyRecords.operationId, input.idempotency.operationId),
           eq(apiIdempotencyRecords.keyHash, keyHash),
@@ -372,35 +361,35 @@ async function loadIdempotencyReplay<T>(
 
 function loadDocumentIdempotencyReplay(
   tx: IdempotencyExecutor,
-  input: { tenantId: string; subjectId: string; idempotency: DocumentIdempotency },
+  input: { subjectId: number; idempotency: DocumentIdempotency },
 ): Promise<ActiveDocument | null> {
   return loadIdempotencyReplay(tx, input, parseStoredActiveDocument);
 }
 
 function loadVersionIdempotencyReplay(
   tx: IdempotencyExecutor,
-  input: { tenantId: string; subjectId: string; idempotency: DocumentIdempotency },
+  input: { subjectId: number; idempotency: DocumentIdempotency },
 ): Promise<DocumentVersion | null> {
   return loadIdempotencyReplay(tx, input, parseStoredDocumentVersion);
 }
 
 function loadLifecycleIdempotencyReplay(
   tx: IdempotencyExecutor,
-  input: { tenantId: string; subjectId: string; idempotency: DocumentIdempotency },
+  input: { subjectId: number; idempotency: DocumentIdempotency },
 ): Promise<string | null> {
   return loadIdempotencyReplay(tx, input, parseStoredLifecycleResponse);
 }
 
 function loadAclIdempotencyReplay(
   tx: IdempotencyExecutor,
-  input: { tenantId: string; subjectId: string; idempotency: DocumentIdempotency },
+  input: { subjectId: number; idempotency: DocumentIdempotency },
 ): Promise<{ generationId: string; actions: PermissionAction[] } | null> {
   return loadIdempotencyReplay(tx, input, parseStoredAclResponse);
 }
 
 function loadVersionRestoreIdempotencyReplay(
   tx: IdempotencyExecutor,
-  input: { tenantId: string; subjectId: string; idempotency: DocumentIdempotency },
+  input: { subjectId: number; idempotency: DocumentIdempotency },
 ): Promise<{ previousGenerationId: string; document: ActiveDocument } | null> {
   return loadIdempotencyReplay(tx, input, parseStoredVersionRestoreResponse);
 }
@@ -408,15 +397,13 @@ function loadVersionRestoreIdempotencyReplay(
 async function saveIdempotencyReplay(
   tx: IdempotencyExecutor,
   input: {
-    tenantId: string;
-    subjectId: string;
+    subjectId: number;
     idempotency: DocumentIdempotency;
     response: object;
     responseStatus?: 200 | 201 | 204;
   },
 ): Promise<void> {
   await tx.insert(apiIdempotencyRecords).values({
-    tenantId: input.tenantId,
     subjectId: input.subjectId,
     operationId: input.idempotency.operationId,
     keyHash: createHash("sha256").update(input.idempotency.key).digest("hex"),
@@ -447,7 +434,7 @@ export type DocumentVersion = {
   name: string;
   kind: "named" | "automatic";
   durableSeq: number;
-  createdBy: string;
+  createdBy: number;
   createdAt: Date;
 };
 
@@ -477,7 +464,7 @@ export type AclChangeResult =
 
 export type DocumentAclEntry = {
   documentId: string;
-  identityId: string;
+  userId: number;
   actions: PermissionAction[];
   role?: AccessRole;
   grantedAt?: string;
@@ -492,30 +479,32 @@ export class DocumentRepository {
   ) {}
 
   async findDocumentIdempotencyReplay(input: {
-    tenantId: string;
-    subjectId: string;
+    subjectId: number;
     idempotency: DocumentIdempotency;
   }): Promise<ActiveDocument | null> {
     return this.db.transaction((tx) => loadDocumentIdempotencyReplay(tx, input));
   }
 
-  async listActiveForIntegrityScan(): Promise<
-    Array<{ id: string; tenantId: string; createdBy: string }>
-  > {
+  async listActiveForIntegrityScan() {
     return this.db
-      .select({ id: documents.id, tenantId: documents.tenantId, createdBy: documents.createdBy })
+      .select({
+        id: documents.id,
+        createdBy: documents.createdBy,
+        identityId: identityProfiles.identityId,
+        active: identityProfiles.active,
+      })
       .from(documents)
+      .innerJoin(identityProfiles, eq(identityProfiles.id, documents.createdBy))
       .where(eq(documents.status, "active"))
       .orderBy(asc(documents.id));
   }
 
   async create(
-    tenantId: string,
-    ownerId: string,
+    ownerId: number,
     title: string,
     template?: { schemaVersion: number; extensions: ActiveDocument["extensions"] },
     requestId?: string,
-    maxDocumentsPerTenant = 10_000,
+    maxDocuments = 10_000,
     initialUpdate?: { updateHash: string; updateBytes: Uint8Array; content: DocumentContent },
     idempotency?: DocumentIdempotency,
     migrationReport?: ContentMigrationReport,
@@ -530,12 +519,11 @@ export class DocumentRepository {
     return this.db.transaction((tx) =>
       this.createInTx(
         tx,
-        tenantId,
         ownerId,
         title,
         template,
         requestId,
-        maxDocumentsPerTenant,
+        maxDocuments,
         initialUpdate,
         idempotency,
         migrationReport,
@@ -552,12 +540,11 @@ export class DocumentRepository {
    */
   async createInTx(
     tx: DocumentWriteTransaction,
-    tenantId: string,
-    ownerId: string,
+    ownerId: number,
     title: string,
     template?: { schemaVersion: number; extensions: ActiveDocument["extensions"] },
     requestId?: string,
-    maxDocumentsPerTenant = 10_000,
+    maxDocuments = 10_000,
     initialUpdate?: { updateHash: string; updateBytes: Uint8Array; content: DocumentContent },
     idempotency?: DocumentIdempotency,
     migrationReport?: ContentMigrationReport,
@@ -574,17 +561,16 @@ export class DocumentRepository {
     {
       if (idempotency) {
         const replay = await loadDocumentIdempotencyReplay(tx, {
-          tenantId,
           subjectId: ownerId,
           idempotency,
         });
         if (replay) return replay;
       }
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`document-quota:${tenantId}`}, 718267))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`document-quota`}, 718267))`,
       );
-      await lockKnowledgeTree(tx, tenantId, ownerId);
-      const owner = { tenantId, identityId: ownerId };
+      await lockKnowledgeTree(tx, ownerId);
+      const owner = { userId: ownerId };
       let workspaceId = location.workspaceId;
       if (location.catalogId) {
         const [catalog] = await tx
@@ -592,7 +578,6 @@ export class DocumentRepository {
           .from(catalogs)
           .where(
             and(
-              eq(catalogs.tenantId, tenantId),
               eq(catalogs.id, location.catalogId),
               workspaceId ? eq(catalogs.workspaceId, workspaceId) : undefined,
               catalogActionSql(owner, "write"),
@@ -604,25 +589,23 @@ export class DocumentRepository {
       }
       workspaceId ??= await ensurePersonalWorkspace(tx, owner);
       const { workspace } = await requireWorkspaceOrganizer(tx, owner, workspaceId);
-      const catalogId = location.catalogId ?? (await ensureRootCatalog(tx, tenantId, workspaceId));
+      const catalogId = location.catalogId ?? (await ensureRootCatalog(tx, workspaceId, ownerId));
       const [lastPosition] = await tx
         .select({ value: sql<number>`coalesce(max(${documents.position}), -1)::int + 1` })
         .from(documents)
         .where(
           and(
-            eq(documents.tenantId, tenantId),
             eq(documents.workspaceId, workspaceId),
             eq(documents.catalogId, catalogId),
             eq(documents.status, "active"),
           ),
         );
-      const [tenantDocumentCount] = await tx
+      const [documentCount] = await tx
         .select({ count: sql<number>`count(*)::int` })
-        .from(documents)
-        .where(eq(documents.tenantId, tenantId));
-      if ((tenantDocumentCount?.count ?? 0) >= maxDocumentsPerTenant) {
-        throw new DomainError("RESOURCE_LIMIT", "The tenant document limit has been reached", {
-          limit: maxDocumentsPerTenant,
+        .from(documents);
+      if ((documentCount?.count ?? 0) >= maxDocuments) {
+        throw new DomainError("RESOURCE_LIMIT", "The document limit has been reached", {
+          limit: maxDocuments,
         });
       }
 
@@ -630,7 +613,6 @@ export class DocumentRepository {
         .insert(documents)
         .values({
           id: documentId,
-          tenantId,
           title,
           createdBy: ownerId,
           accessMode:
@@ -648,8 +630,8 @@ export class DocumentRepository {
       if (document.accessMode !== "workspace-inherited")
         await tx
           .insert(resourceAcl)
-          .values({ tenantId, documentId, identityId: ownerId, role: "admin", createdBy: ownerId });
-      await requireDocumentManager(tx, tenantId, documentId);
+          .values({ documentId, userId: ownerId, role: "admin", createdBy: ownerId });
+      await requireDocumentManager(tx, documentId);
 
       const [generation] = await tx
         .insert(documentGenerations)
@@ -670,8 +652,7 @@ export class DocumentRepository {
       if (!generation) throw new Error("Generation insert returned no row");
 
       await insertDocumentAudit(tx, {
-        tenantId,
-        actorIdentityId: ownerId,
+        actorUserId: ownerId,
         action: initialUpdate ? "document.imported" : "document.created",
         resourceId: document.id,
         generationId: generation.id,
@@ -688,7 +669,6 @@ export class DocumentRepository {
           : {}),
       });
       await insertMigrationSnapshots(tx, {
-        tenantId,
         documentId: document.id,
         ...migrationPersistence,
       });
@@ -706,7 +686,6 @@ export class DocumentRepository {
 
       const createdDocument: ActiveDocument = {
         id: document.id,
-        tenantId: document.tenantId,
         title: document.title,
         workspaceId: document.workspaceId,
         catalogId: document.catalogId,
@@ -725,7 +704,6 @@ export class DocumentRepository {
       };
       if (idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId,
           subjectId: ownerId,
           idempotency,
           response: createdDocument,
@@ -736,8 +714,7 @@ export class DocumentRepository {
   }
 
   async copyTemplate(input: {
-    tenantId: string;
-    identityId: string;
+    userId: number;
     templateId: string;
     expectedGenerationId: string;
     expectedDurableSeq: number;
@@ -750,7 +727,7 @@ export class DocumentRepository {
       stepSnapshots: readonly ContentMigrationStepSnapshot[];
     };
     requestId?: string;
-    maxDocumentsPerTenant: number;
+    maxDocuments: number;
     idempotency?: DocumentIdempotency;
   }): Promise<
     | { status: "not-found" }
@@ -762,44 +739,29 @@ export class DocumentRepository {
     return this.db.transaction(async (tx) => {
       if (input.idempotency) {
         const replay = await loadDocumentIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
         });
         if (replay) return { status: "replayed", document: replay };
       }
 
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`document-quota:${input.tenantId}`}, 718267))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`document-quota`}, 718267))`,
       );
-      await lockKnowledgeTree(tx, input.tenantId, input.identityId);
+      await lockKnowledgeTree(tx, input.userId);
       const [template] = await tx
         .select({
           id: documents.id,
-          tenantId: documents.tenantId,
           createdBy: documents.createdBy,
           accessMode: documents.accessMode,
         })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, input.templateId),
-            eq(documents.tenantId, input.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.templateId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!template) return { status: "not-found" };
 
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.identityId },
-          template.id,
-          "export",
-        ))
-      ) {
+      if (!(await hasDocumentPermission(tx, { userId: input.userId }, template.id, "export"))) {
         throw new DomainError("NOT_FOUND", "Template document is unavailable");
       }
 
@@ -827,41 +789,38 @@ export class DocumentRepository {
         return { status: "conflict" };
       }
 
-      const [tenantDocumentCount] = await tx
+      const [documentCount] = await tx
         .select({ count: sql<number>`count(*)::int` })
-        .from(documents)
-        .where(eq(documents.tenantId, input.tenantId));
-      if ((tenantDocumentCount?.count ?? 0) >= input.maxDocumentsPerTenant) {
+        .from(documents);
+      if ((documentCount?.count ?? 0) >= input.maxDocuments) {
         return { status: "quota-exceeded" };
       }
 
       const documentId = `doc_${randomUUID()}`;
       const generationId = `gen_${randomUUID()}`;
       const initialDurableSeq = input.initialUpdate ? 1 : 0;
-      const destinationOwner = { tenantId: input.tenantId, identityId: input.identityId };
+      const destinationOwner = { userId: input.userId };
       const workspaceId = await ensurePersonalWorkspace(tx, destinationOwner);
       await requireWorkspaceOrganizer(tx, destinationOwner, workspaceId);
-      const copyCatalogId = await ensureRootCatalog(tx, input.tenantId, workspaceId);
+      const copyCatalogId = await ensureRootCatalog(tx, workspaceId, input.userId);
       const [document] = await tx
         .insert(documents)
         .values({
           id: documentId,
-          tenantId: input.tenantId,
           title: input.title,
-          createdBy: input.identityId,
+          createdBy: input.userId,
           workspaceId,
           catalogId: copyCatalogId,
         })
         .returning();
       if (!document) throw new Error("Copied document insert returned no row");
       await tx.insert(resourceAcl).values({
-        tenantId: input.tenantId,
         documentId,
-        identityId: input.identityId,
+        userId: input.userId,
         role: "admin",
-        createdBy: input.identityId,
+        createdBy: input.userId,
       });
-      await requireDocumentManager(tx, input.tenantId, documentId);
+      await requireDocumentManager(tx, documentId);
 
       const [copiedGeneration] = await tx
         .insert(documentGenerations)
@@ -889,13 +848,12 @@ export class DocumentRepository {
           sourceUpdateHash: input.initialUpdate.updateHash,
           updateBytes: Buffer.from(input.initialUpdate.updateBytes),
           durableSeq: initialDurableSeq,
-          createdBy: input.identityId,
+          createdBy: input.userId,
         });
       }
 
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.identityId,
+        actorUserId: input.userId,
         action: "document.copied",
         resourceId: documentId,
         generationId,
@@ -909,14 +867,12 @@ export class DocumentRepository {
         },
       });
       await insertMigrationSnapshots(tx, {
-        tenantId: input.tenantId,
         documentId,
         ...input.migrationPersistence,
       });
 
       const copiedDocument: ActiveDocument = {
         id: document.id,
-        tenantId: document.tenantId,
         title: document.title,
         workspaceId: document.workspaceId,
         catalogId: document.catalogId,
@@ -935,8 +891,7 @@ export class DocumentRepository {
       };
       if (input.idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
           response: copiedDocument,
         });
@@ -950,8 +905,7 @@ export class DocumentRepository {
   }
 
   async list(input: {
-    tenantId: string;
-    identityId: string;
+    userId: number;
     view: DocumentListView;
     query?: string;
     workspaceId?: string;
@@ -960,23 +914,19 @@ export class DocumentRepository {
     limit: number;
     offset: number;
   }): Promise<{ items: DocumentListItem[]; hasMore: boolean }> {
-    const owner = eq(documents.createdBy, input.identityId);
+    const owner = eq(documents.createdBy, input.userId);
     const readable = documentActionSql(input, "read");
     const status =
       input.view === "trash" ? "trashed" : input.view === "archived" ? "archived" : "active";
-    const filters = [
-      eq(documents.tenantId, input.tenantId),
-      eq(documents.status, status),
-      readable,
-    ];
+    const filters = [eq(documents.status, status), readable];
     if (input.workspaceId) filters.push(eq(documents.workspaceId, input.workspaceId));
     if (input.view === "mine") {
       filters.push(owner);
     }
     if (input.view === "archived" || input.view === "trash")
       filters.push(documentActionSql(input, "manage"));
-    if (input.view === "recent") filters.push(sql`${documentRecents.identityId} IS NOT NULL`);
-    if (input.view === "favorites") filters.push(sql`${documentFavorites.identityId} IS NOT NULL`);
+    if (input.view === "recent") filters.push(sql`${documentRecents.userId} IS NOT NULL`);
+    if (input.view === "favorites") filters.push(sql`${documentFavorites.userId} IS NOT NULL`);
     if (input.query) filters.push(ilike(documents.title, `%${input.query}%`));
 
     const sortColumn =
@@ -1005,7 +955,6 @@ export class DocumentRepository {
     const rows = await this.db
       .select({
         id: documents.id,
-        tenantId: documents.tenantId,
         title: documents.title,
         workspaceId: documents.workspaceId,
         workspaceName: workspaceNameSql(input),
@@ -1032,13 +981,10 @@ export class DocumentRepository {
         updatedAt: documents.updatedAt,
         deletedAt: documents.deletedAt,
         metadataRevision: documents.metadataRevision,
-        isFavorite: sql<boolean>`${documentFavorites.identityId} IS NOT NULL`,
+        isFavorite: sql<boolean>`${documentFavorites.userId} IS NOT NULL`,
       })
       .from(documents)
-      .innerJoin(
-        workspaces,
-        and(eq(workspaces.tenantId, documents.tenantId), eq(workspaces.id, documents.workspaceId)),
-      )
+      .innerJoin(workspaces, and(eq(workspaces.id, documents.workspaceId)))
       .innerJoin(
         documentGenerations,
         and(
@@ -1049,18 +995,13 @@ export class DocumentRepository {
       .leftJoin(
         documentFavorites,
         and(
-          eq(documentFavorites.tenantId, input.tenantId),
           eq(documentFavorites.documentId, documents.id),
-          eq(documentFavorites.identityId, input.identityId),
+          eq(documentFavorites.userId, input.userId),
         ),
       )
       .leftJoin(
         documentRecents,
-        and(
-          eq(documentRecents.tenantId, input.tenantId),
-          eq(documentRecents.documentId, documents.id),
-          eq(documentRecents.identityId, input.identityId),
-        ),
+        and(eq(documentRecents.documentId, documents.id), eq(documentRecents.userId, input.userId)),
       )
       .where(and(...filters))
       .orderBy(primaryOrder, asc(documents.id))
@@ -1076,47 +1017,34 @@ export class DocumentRepository {
     };
   }
 
-  async markRecent(document: ActiveDocument, identityId: string): Promise<void> {
+  async markRecent(document: ActiveDocument, userId: number): Promise<void> {
     await this.db
       .insert(documentRecents)
-      .values({ tenantId: document.tenantId, documentId: document.id, identityId })
+      .values({ documentId: document.id, userId })
       .onConflictDoUpdate({
-        target: [documentRecents.tenantId, documentRecents.documentId, documentRecents.identityId],
+        target: [documentRecents.documentId, documentRecents.userId],
         set: { lastOpenedAt: sql`now()` },
       });
   }
 
-  async setFavorite(
-    tenantId: string,
-    documentId: string,
-    identityId: string,
-    favorite: boolean,
-  ): Promise<boolean> {
-    const document = await this.findActiveForAction(documentId, tenantId, identityId, "read");
+  async setFavorite(documentId: string, userId: number, favorite: boolean): Promise<boolean> {
+    const document = await this.findActiveForAction(documentId, userId, "read");
     if (!document) return false;
     if (favorite) {
-      await this.db
-        .insert(documentFavorites)
-        .values({ tenantId, documentId, identityId })
-        .onConflictDoNothing();
+      await this.db.insert(documentFavorites).values({ documentId, userId }).onConflictDoNothing();
     } else {
       await this.db
         .delete(documentFavorites)
         .where(
-          and(
-            eq(documentFavorites.tenantId, tenantId),
-            eq(documentFavorites.documentId, documentId),
-            eq(documentFavorites.identityId, identityId),
-          ),
+          and(eq(documentFavorites.documentId, documentId), eq(documentFavorites.userId, userId)),
         );
     }
     return true;
   }
 
   async updateTitle(input: {
-    tenantId: string;
     documentId: string;
-    identityId: string;
+    userId: number;
     expectedRevision: number;
     title?: string;
     icon?: string | null;
@@ -1131,40 +1059,25 @@ export class DocumentRepository {
     | { status: "updated" | "replayed"; document: ActiveDocument }
   > {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({
           id: documents.id,
-          tenantId: documents.tenantId,
           createdBy: documents.createdBy,
           accessMode: documents.accessMode,
           createdAt: documents.createdAt,
           metadataRevision: documents.metadataRevision,
         })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, input.documentId),
-            eq(documents.tenantId, input.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.identityId },
-          input.documentId,
-          "write",
-        ))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: input.userId }, input.documentId, "write")))
         return { status: "not-found" };
       if (input.idempotency) {
         const replay = await loadDocumentIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
         });
         if (replay) return { status: "replayed", document: replay };
@@ -1201,8 +1114,7 @@ export class DocumentRepository {
         .returning();
       if (!updatedDocument) return { status: "not-found" };
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.identityId,
+        actorUserId: input.userId,
         action: "document.title-updated",
         resourceId: input.documentId,
         requestId: input.requestId,
@@ -1210,7 +1122,6 @@ export class DocumentRepository {
       });
       const activeDocument: ActiveDocument = {
         id: updatedDocument.id,
-        tenantId: updatedDocument.tenantId,
         title: updatedDocument.title,
         workspaceId: updatedDocument.workspaceId,
         catalogId: updatedDocument.catalogId,
@@ -1229,8 +1140,7 @@ export class DocumentRepository {
       };
       if (input.idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
           response: activeDocument,
           responseStatus: 200,
@@ -1241,18 +1151,16 @@ export class DocumentRepository {
   }
 
   async setLifecycle(input: {
-    tenantId: string;
     documentId: string;
-    ownerId: string;
+    ownerId: number;
     operation: "archive" | "trash" | "restore" | "purge";
     requestId?: string;
     idempotency?: DocumentIdempotency;
   }): Promise<DocumentLifecycleResult> {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, input.tenantId, input.ownerId);
+      await lockKnowledgeTree(tx, input.ownerId);
       if (input.idempotency) {
         const replay = await loadLifecycleIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
           subjectId: input.ownerId,
           idempotency: input.idempotency,
         });
@@ -1265,18 +1173,11 @@ export class DocumentRepository {
           status: documents.status,
         })
         .from(documents)
-        .where(and(eq(documents.id, input.documentId), eq(documents.tenantId, input.tenantId)))
+        .where(and(eq(documents.id, input.documentId)))
         .for("update")
         .limit(1);
       if (!document) return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.ownerId },
-          input.documentId,
-          "manage",
-        ))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: input.ownerId }, input.documentId, "manage")))
         return { status: "not-owner" };
       const allowed = {
         archive: ["active"],
@@ -1299,12 +1200,11 @@ export class DocumentRepository {
       if (!generation) return { status: "not-found" };
       if (input.operation === "trash" || input.operation === "purge") {
         // Public site approvals dissolve first: a trashed or purged document must never stay readable.
-        await this.publicLinkage?.detachDocuments(tx, input.tenantId, [input.documentId]);
-        const recipients = await documentRecipients(tx, input.tenantId, input.documentId);
+        await this.publicLinkage?.detachDocuments(tx, [input.documentId]);
+        const recipients = await documentRecipients(tx, input.documentId);
         await insertNotifications(
           tx,
           recipients.map((recipientId) => ({
-            tenantId: input.tenantId,
             actorId: input.ownerId,
             recipientId,
             type: "deleted",
@@ -1344,8 +1244,7 @@ export class DocumentRepository {
       };
       const action = lifecycleActions[input.operation];
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.ownerId,
+        actorUserId: input.ownerId,
         action,
         resourceId: input.documentId,
         generationId: generation.id,
@@ -1354,7 +1253,6 @@ export class DocumentRepository {
       });
       if (input.idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
           subjectId: input.ownerId,
           idempotency: input.idempotency,
           response: { generationId: generation.id },
@@ -1366,9 +1264,8 @@ export class DocumentRepository {
   }
 
   async createVersion(input: {
-    tenantId: string;
     documentId: string;
-    identityId: string;
+    userId: number;
     name: string;
     expectedGenerationId: string;
     expectedDurableSeq: number;
@@ -1376,33 +1273,19 @@ export class DocumentRepository {
     idempotency?: DocumentIdempotency;
   }): Promise<VersionMutationResult> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({ id: documents.id, createdBy: documents.createdBy })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, input.documentId),
-            eq(documents.tenantId, input.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.identityId },
-          input.documentId,
-          "write",
-        ))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: input.userId }, input.documentId, "write")))
         return { status: "not-found" };
       if (input.idempotency) {
         const replay = await loadVersionIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
         });
         if (replay) return { status: "replayed", version: replay };
@@ -1429,20 +1312,18 @@ export class DocumentRepository {
         .insert(documentVersions)
         .values({
           id: `ver_${randomUUID()}`,
-          tenantId: input.tenantId,
           documentId: input.documentId,
           generationId: generation.id,
           name: input.name,
           kind: "named",
           durableSeq: generation.durableSeq,
-          createdBy: input.identityId,
+          createdBy: input.userId,
         })
         .onConflictDoNothing()
         .returning(versionMetadataColumns);
       if (!version) return { status: "conflict" };
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.identityId,
+        actorUserId: input.userId,
         action: "document.version-created",
         resourceId: input.documentId,
         generationId: generation.id,
@@ -1455,8 +1336,7 @@ export class DocumentRepository {
       };
       if (input.idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
           response: createdVersion,
         });
@@ -1468,13 +1348,11 @@ export class DocumentRepository {
     });
   }
 
-  async listVersions(tenantId: string, documentId: string): Promise<DocumentVersion[]> {
+  async listVersions(documentId: string): Promise<DocumentVersion[]> {
     const versions = await this.db
       .select(versionMetadataColumns)
       .from(documentVersions)
-      .where(
-        and(eq(documentVersions.tenantId, tenantId), eq(documentVersions.documentId, documentId)),
-      )
+      .where(and(eq(documentVersions.documentId, documentId)))
       .orderBy(desc(documentVersions.createdAt), desc(documentVersions.id));
     return versions.map((version) => ({
       ...version,
@@ -1482,21 +1360,11 @@ export class DocumentRepository {
     }));
   }
 
-  async findVersion(
-    tenantId: string,
-    documentId: string,
-    versionId: string,
-  ): Promise<DocumentVersion | null> {
+  async findVersion(documentId: string, versionId: string): Promise<DocumentVersion | null> {
     const [version] = await this.db
       .select(versionMetadataColumns)
       .from(documentVersions)
-      .where(
-        and(
-          eq(documentVersions.tenantId, tenantId),
-          eq(documentVersions.documentId, documentId),
-          eq(documentVersions.id, versionId),
-        ),
-      )
+      .where(and(eq(documentVersions.documentId, documentId), eq(documentVersions.id, versionId)))
       .limit(1);
     return version
       ? {
@@ -1524,10 +1392,9 @@ export class DocumentRepository {
   }
 
   async restoreVersion(input: {
-    tenantId: string;
     documentId: string;
     versionId: string;
-    identityId: string;
+    userId: number;
     expectedGenerationId: string;
     expectedDurableSeq: number;
     requestId?: string;
@@ -1536,11 +1403,10 @@ export class DocumentRepository {
     idempotency?: DocumentIdempotency;
   }): Promise<VersionMutationResult> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({
           id: documents.id,
-          tenantId: documents.tenantId,
           title: documents.title,
           workspaceId: documents.workspaceId,
           catalogId: documents.catalogId,
@@ -1554,18 +1420,11 @@ export class DocumentRepository {
           createdAt: documents.createdAt,
         })
         .from(documents)
-        .where(and(eq(documents.id, input.documentId), eq(documents.tenantId, input.tenantId)))
+        .where(and(eq(documents.id, input.documentId)))
         .for("update")
         .limit(1);
       if (!document || document.status !== "active") return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.identityId },
-          input.documentId,
-          "write",
-        ))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: input.userId }, input.documentId, "write")))
         return { status: "not-found" };
       const [version] = await tx
         .select({
@@ -1576,7 +1435,6 @@ export class DocumentRepository {
         .from(documentVersions)
         .where(
           and(
-            eq(documentVersions.tenantId, input.tenantId),
             eq(documentVersions.documentId, input.documentId),
             eq(documentVersions.id, input.versionId),
           ),
@@ -1585,8 +1443,7 @@ export class DocumentRepository {
       if (!version) return { status: "not-found" };
       if (input.idempotency) {
         const replay = await loadVersionRestoreIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
         });
         if (replay) return { status: "restore-replayed", ...replay };
@@ -1662,7 +1519,7 @@ export class DocumentRepository {
           updateHash,
           updateBytes: null,
           durableSeq: targetDurableSeq,
-          createdBy: input.identityId,
+          createdBy: input.userId,
         });
       }
       if (targetDurableSeq > 0) {
@@ -1670,7 +1527,6 @@ export class DocumentRepository {
         // select-then-insert keeps the columns typed instead of a hand-written INSERT..SELECT.
         const refs = await tx
           .select({
-            tenantId: assetReferences.tenantId,
             documentId: assetReferences.documentId,
             durableSeq: assetReferences.durableSeq,
             assetId: assetReferences.assetId,
@@ -1679,7 +1535,6 @@ export class DocumentRepository {
           .from(assetReferences)
           .where(
             and(
-              eq(assetReferences.tenantId, input.tenantId),
               eq(assetReferences.documentId, input.documentId),
               eq(assetReferences.generationId, version.generationId),
               eq(assetReferences.durableSeq, version.durableSeq),
@@ -1699,8 +1554,7 @@ export class DocumentRepository {
         })
         .where(eq(documents.id, input.documentId));
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.identityId,
+        actorUserId: input.userId,
         action: "document.version-restored",
         resourceId: input.documentId,
         generationId: nextGenerationId,
@@ -1713,7 +1567,6 @@ export class DocumentRepository {
       });
       const restored: ActiveDocument = {
         id: document.id,
-        tenantId: document.tenantId,
         title: document.title,
         workspaceId: document.workspaceId,
         catalogId: document.catalogId,
@@ -1732,8 +1585,7 @@ export class DocumentRepository {
       };
       if (input.idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId: input.tenantId,
-          subjectId: input.identityId,
+          subjectId: input.userId,
           idempotency: input.idempotency,
           response: { previousGenerationId: currentGeneration.id, document: restored },
           responseStatus: 200,
@@ -1748,7 +1600,6 @@ export class DocumentRepository {
   }
 
   async findProjectionContentSnapshot(
-    tenantId: string,
     documentId: string,
     generationId: string,
   ): Promise<{ durableSeq: number; content: DocumentContent } | null> {
@@ -1761,7 +1612,6 @@ export class DocumentRepository {
       .innerJoin(documents, eq(documents.id, documentGenerations.documentId))
       .where(
         and(
-          eq(documents.tenantId, tenantId),
           eq(documentGenerations.documentId, documentId),
           eq(documentGenerations.id, generationId),
         ),
@@ -1775,9 +1625,8 @@ export class DocumentRepository {
   }
 
   async recordExport(input: {
-    tenantId: string;
     documentId: string;
-    identityId: string;
+    userId: number;
     generationId: string;
     durableSeq: number;
     schemaVersion: number;
@@ -1785,7 +1634,7 @@ export class DocumentRepository {
     requestId?: string;
   }): Promise<"not-found" | "conflict" | "not-authorized" | "recorded"> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({
           id: documents.id,
@@ -1803,13 +1652,7 @@ export class DocumentRepository {
             eq(documentGenerations.status, "active"),
           ),
         )
-        .where(
-          and(
-            eq(documents.id, input.documentId),
-            eq(documents.tenantId, input.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return "not-found";
@@ -1820,18 +1663,10 @@ export class DocumentRepository {
       ) {
         return "conflict";
       }
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.identityId },
-          input.documentId,
-          "export",
-        ))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: input.userId }, input.documentId, "export")))
         throw new DomainError("NOT_FOUND", "Document not found");
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.identityId,
+        actorUserId: input.userId,
         action: "document.exported",
         resourceId: input.documentId,
         generationId: input.generationId,
@@ -1847,17 +1682,16 @@ export class DocumentRepository {
   }
 
   async setAcl(
-    tenantId: string,
     documentId: string,
-    ownerId: string,
-    identityId: string,
+    ownerId: number,
+    userId: number,
     actions: readonly PermissionAction[],
     requestId?: string,
     idempotency?: DocumentIdempotency,
     role?: AccessRole,
   ): Promise<AclChangeResult> {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, tenantId, ownerId);
+      await lockKnowledgeTree(tx, ownerId);
       const [document] = await tx
         .select({
           id: documents.id,
@@ -1865,19 +1699,11 @@ export class DocumentRepository {
           workspaceId: documents.workspaceId,
         })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, documentId),
-            eq(documents.tenantId, tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(tx, { tenantId, identityId: ownerId }, documentId, "manage"))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: ownerId }, documentId, "manage")))
         return { status: "not-owner" };
 
       const [generation] = await tx
@@ -1894,7 +1720,6 @@ export class DocumentRepository {
 
       if (idempotency) {
         const replay = await loadAclIdempotencyReplay(tx, {
-          tenantId,
           subjectId: ownerId,
           idempotency,
         });
@@ -1905,7 +1730,7 @@ export class DocumentRepository {
         actions = effectiveActions(
           "document",
           role,
-          await loadPolicyOverrides(tx, tenantId, document.workspaceId),
+          await loadPolicyOverrides(tx, document.workspaceId),
         ).filter(isPermissionAction);
       const grants = role ? [role] : actions;
       const previous = await tx
@@ -1913,18 +1738,15 @@ export class DocumentRepository {
         .from(resourceAcl)
         .where(
           and(
-            eq(resourceAcl.tenantId, tenantId),
             eq(resourceAcl.documentId, documentId),
-            eq(resourceAcl.identityId, identityId),
+            eq(resourceAcl.userId, userId),
             isNull(resourceAcl.sourceShareId),
           ),
         );
       const [profile] = await tx
         .select()
         .from(identityProfiles)
-        .where(
-          and(eq(identityProfiles.tenantId, tenantId), eq(identityProfiles.identityId, identityId)),
-        )
+        .where(and(eq(identityProfiles.id, userId)))
         .limit(1);
       if (!profile) throw new DomainError("VALIDATION_ERROR", "请选择同租户的真实成员");
       if (
@@ -1933,7 +1755,6 @@ export class DocumentRepository {
       ) {
         if (idempotency)
           await saveIdempotencyReplay(tx, {
-            tenantId,
             subjectId: ownerId,
             idempotency,
             response: { generationId: generation.id, actions: [...actions] },
@@ -1945,30 +1766,27 @@ export class DocumentRepository {
         .delete(resourceAcl)
         .where(
           and(
-            eq(resourceAcl.tenantId, tenantId),
             eq(resourceAcl.documentId, documentId),
-            eq(resourceAcl.identityId, identityId),
+            eq(resourceAcl.userId, userId),
             isNull(resourceAcl.sourceShareId),
           ),
         );
       if (grants.length > 0) {
         await tx.insert(resourceAcl).values(
           grants.map((action) => ({
-            tenantId,
             documentId,
-            identityId,
+            userId,
             role: action,
             createdBy: previous.find((p) => p.role === action)?.createdBy ?? ownerId,
             createdAt: previous.find((p) => p.role === action)?.createdAt ?? new Date(),
           })),
         );
       }
-      await requireDocumentManager(tx, tenantId, documentId);
+      await requireDocumentManager(tx, documentId);
       await insertNotifications(tx, [
         {
-          tenantId,
           actorId: ownerId,
-          recipientId: identityId,
+          recipientId: userId,
           type: previous.length ? "permission" : "share",
           eventKey: `acl:${randomUUID()}`,
           documentId,
@@ -1976,17 +1794,15 @@ export class DocumentRepository {
         },
       ]);
       await insertDocumentAudit(tx, {
-        tenantId,
-        actorIdentityId: ownerId,
+        actorUserId: ownerId,
         action: "document.acl-updated",
         resourceId: documentId,
         generationId: generation.id,
         requestId,
-        details: { subjectIdentityId: identityId, actions: [...actions] },
+        details: { subjectIdentityId: userId, actions: [...actions] },
       });
       if (idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId,
           subjectId: ownerId,
           idempotency,
           response: { generationId: generation.id, actions: [...actions] },
@@ -1997,112 +1813,80 @@ export class DocumentRepository {
     });
   }
 
-  async listAcl(
-    tenantId: string,
-    documentId: string,
-    ownerId: string,
-  ): Promise<DocumentAclEntry[] | null> {
+  async listAcl(documentId: string, ownerId: number): Promise<DocumentAclEntry[] | null> {
     return this.db.transaction(async (tx) => {
       const [document] = await tx
         .select({ createdBy: documents.createdBy, workspaceId: documents.workspaceId })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, documentId),
-            eq(documents.tenantId, tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, documentId), eq(documents.status, "active")))
         .limit(1);
       if (
         !document ||
-        !(await hasDocumentPermission(tx, { tenantId, identityId: ownerId }, documentId, "manage"))
+        !(await hasDocumentPermission(tx, { userId: ownerId }, documentId, "manage"))
       )
         return null;
 
       const rows = await tx
         .select({
-          identityId: resourceAcl.identityId,
+          userId: resourceAcl.userId,
           action: resourceAcl.role,
           grantedAt: resourceAcl.createdAt,
           displayName: identityProfiles.displayName,
           email: identityProfiles.email,
         })
         .from(resourceAcl)
-        .innerJoin(
-          documents,
-          and(
-            eq(documents.tenantId, resourceAcl.tenantId),
-            eq(documents.id, resourceAcl.documentId),
-          ),
-        )
-        .leftJoin(
-          identityProfiles,
-          and(
-            eq(identityProfiles.tenantId, resourceAcl.tenantId),
-            eq(identityProfiles.identityId, resourceAcl.identityId),
-          ),
-        )
+        .innerJoin(documents, and(eq(documents.id, resourceAcl.documentId)))
+        .leftJoin(identityProfiles, and(eq(identityProfiles.id, resourceAcl.userId)))
         .where(
           and(
-            eq(resourceAcl.tenantId, tenantId),
             eq(resourceAcl.documentId, documentId),
             documentGrantActiveSql(undefined, true, "resource_acl"),
           ),
         )
-        .orderBy(asc(resourceAcl.identityId), asc(resourceAcl.role));
-      const overrides = await loadPolicyOverrides(tx, tenantId, document.workspaceId);
-      const grouped = new Map<string, PermissionAction[]>();
+        .orderBy(asc(resourceAcl.userId), asc(resourceAcl.role));
+      const overrides = await loadPolicyOverrides(tx, document.workspaceId);
+      const grouped = new Map<number, PermissionAction[]>();
       for (const row of rows) {
-        const actions = grouped.get(row.identityId) ?? [];
+        const actions = grouped.get(row.userId) ?? [];
         actions.push(
           ...effectiveActions("document", row.action, overrides).filter(isPermissionAction),
         );
-        grouped.set(row.identityId, [...new Set(actions)]);
+        grouped.set(row.userId, [...new Set(actions)]);
       }
-      return [...grouped.entries()].map(([identityId, actions]) => ({
+      return [...grouped.entries()].map(([userId, actions]) => ({
         documentId,
-        identityId,
+        userId,
         actions,
         role: accessRoles.find((role) =>
-          rows.some((r) => r.identityId === identityId && r.action === role),
+          rows.some((r) => r.userId === userId && r.action === role),
         ),
         grantedAt: rows
-          .filter((r) => r.identityId === identityId)
+          .filter((r) => r.userId === userId)
           .map((r) => r.grantedAt.toISOString())
           .sort()[0],
-        displayName: rows.find((r) => r.identityId === identityId)?.displayName ?? identityId,
-        email: rows.find((r) => r.identityId === identityId)?.email ?? "",
+        displayName: rows.find((r) => r.userId === userId)?.displayName ?? String(userId),
+        email: rows.find((r) => r.userId === userId)?.email ?? "",
       }));
     });
   }
 
   async removeAcl(
-    tenantId: string,
     documentId: string,
-    ownerId: string,
-    identityId: string,
+    ownerId: number,
+    userId: number,
     requestId?: string,
     idempotency?: DocumentIdempotency,
   ): Promise<AclChangeResult> {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, tenantId, ownerId);
+      await lockKnowledgeTree(tx, ownerId);
       const [document] = await tx
         .select({ id: documents.id, createdBy: documents.createdBy })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, documentId),
-            eq(documents.tenantId, tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(tx, { tenantId, identityId: ownerId }, documentId, "manage"))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: ownerId }, documentId, "manage")))
         return { status: "not-owner" };
 
       const [generation] = await tx
@@ -2119,7 +1903,6 @@ export class DocumentRepository {
 
       if (idempotency) {
         const replay = await loadAclIdempotencyReplay(tx, {
-          tenantId,
           subjectId: ownerId,
           idempotency,
         });
@@ -2128,21 +1911,14 @@ export class DocumentRepository {
 
       const removed = await tx
         .delete(resourceAcl)
-        .where(
-          and(
-            eq(resourceAcl.tenantId, tenantId),
-            eq(resourceAcl.documentId, documentId),
-            eq(resourceAcl.identityId, identityId),
-          ),
-        )
-        .returning({ identityId: resourceAcl.identityId });
-      await requireDocumentManager(tx, tenantId, documentId);
+        .where(and(eq(resourceAcl.documentId, documentId), eq(resourceAcl.userId, userId)))
+        .returning({ userId: resourceAcl.userId });
+      await requireDocumentManager(tx, documentId);
       if (removed.length)
         await insertNotifications(tx, [
           {
-            tenantId,
             actorId: ownerId,
-            recipientId: identityId,
+            recipientId: userId,
             type: "permission",
             eventKey: `acl-removed:${randomUUID()}`,
             documentId,
@@ -2150,17 +1926,15 @@ export class DocumentRepository {
           },
         ]);
       await insertDocumentAudit(tx, {
-        tenantId,
-        actorIdentityId: ownerId,
+        actorUserId: ownerId,
         action: "document.acl-removed",
         resourceId: documentId,
         generationId: generation.id,
         requestId,
-        details: { subjectIdentityId: identityId },
+        details: { subjectIdentityId: userId },
       });
       if (idempotency) {
         await saveIdempotencyReplay(tx, {
-          tenantId,
           subjectId: ownerId,
           idempotency,
           response: { generationId: generation.id, actions: [] },
@@ -2174,8 +1948,8 @@ export class DocumentRepository {
   async persistUpdate(input: {
     documentId: string;
     generationId: string;
-    tenantId: string;
-    subjectId: string;
+
+    subjectId: number;
     updateHash: string;
     sourceUpdateHash?: string;
     updateBytes: Uint8Array;
@@ -2188,7 +1962,7 @@ export class DocumentRepository {
   }): Promise<{ updateHash: string; durableSeq: number; duplicate: boolean }> {
     const sourceUpdateHash = input.sourceUpdateHash ?? input.updateHash;
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({
           id: documents.id,
@@ -2196,23 +1970,12 @@ export class DocumentRepository {
           workspaceId: documents.workspaceId,
         })
         .from(documents)
-        .where(
-          and(
-            eq(documents.id, input.documentId),
-            eq(documents.tenantId, input.tenantId),
-            eq(documents.status, "active"),
-          ),
-        )
+        .where(and(eq(documents.id, input.documentId), eq(documents.status, "active")))
         .for("update")
         .limit(1);
       if (!document) throw new Error("Document authorization changed");
       if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.subjectId },
-          input.documentId,
-          "write",
-        ))
+        !(await hasDocumentPermission(tx, { userId: input.subjectId }, input.documentId, "write"))
       )
         throw new Error("Document authorization changed");
 
@@ -2271,7 +2034,6 @@ export class DocumentRepository {
 
       if (input.contentChanged)
         await recordBodyMentionNotifications(tx, {
-          tenantId: input.tenantId,
           documentId: input.documentId,
           workspaceId: document.workspaceId,
           generationId: generation.id,
@@ -2296,7 +2058,6 @@ export class DocumentRepository {
             .from(assets)
             .where(
               and(
-                eq(assets.tenantId, input.tenantId),
                 eq(assets.documentId, input.documentId),
                 eq(assets.status, "ready"),
                 inArray(assets.id, referencedAssetIds),
@@ -2315,7 +2076,6 @@ export class DocumentRepository {
             .insert(assetReferences)
             .values(
               input.assetReferences.map(({ assetId, blockId }) => ({
-                tenantId: input.tenantId,
                 documentId: input.documentId,
                 generationId: input.generationId,
                 durableSeq,
@@ -2331,7 +2091,6 @@ export class DocumentRepository {
           .from(documentVersions)
           .where(
             and(
-              eq(documentVersions.tenantId, input.tenantId),
               eq(documentVersions.documentId, input.documentId),
               eq(documentVersions.generationId, input.generationId),
             ),
@@ -2343,7 +2102,6 @@ export class DocumentRepository {
           .delete(assetReferences)
           .where(
             and(
-              eq(assetReferences.tenantId, input.tenantId),
               eq(assetReferences.documentId, input.documentId),
               eq(assetReferences.generationId, input.generationId),
               notInArray(assetReferences.durableSeq, retainedSequences),
@@ -2363,7 +2121,6 @@ export class DocumentRepository {
         .from(documentVersions)
         .where(
           and(
-            eq(documentVersions.tenantId, input.tenantId),
             eq(documentVersions.documentId, input.documentId),
             eq(documentVersions.generationId, generation.id),
             eq(documentVersions.kind, "automatic"),
@@ -2378,7 +2135,6 @@ export class DocumentRepository {
       if (shouldCreateAutomaticVersion) {
         await tx.insert(documentVersions).values({
           id: `ver_${randomUUID()}`,
-          tenantId: input.tenantId,
           documentId: input.documentId,
           generationId: generation.id,
           name: `自动版本 · ${generation.id.slice(-8)} · ${durableSeq}`,
@@ -2392,7 +2148,6 @@ export class DocumentRepository {
           .from(documentVersions)
           .where(
             and(
-              eq(documentVersions.tenantId, input.tenantId),
               eq(documentVersions.documentId, input.documentId),
               eq(documentVersions.kind, "automatic"),
             ),
@@ -2411,7 +2166,6 @@ export class DocumentRepository {
             .from(documentVersions)
             .where(
               and(
-                eq(documentVersions.tenantId, input.tenantId),
                 eq(documentVersions.documentId, input.documentId),
                 eq(documentVersions.generationId, generation.id),
               ),
@@ -2423,7 +2177,6 @@ export class DocumentRepository {
             .delete(assetReferences)
             .where(
               and(
-                eq(assetReferences.tenantId, input.tenantId),
                 eq(assetReferences.documentId, input.documentId),
                 eq(assetReferences.generationId, generation.id),
                 notInArray(assetReferences.durableSeq, retainedSequences),
@@ -2437,9 +2190,8 @@ export class DocumentRepository {
   }
 
   async switchActiveGeneration(input: {
-    tenantId: string;
     documentId: string;
-    identityId: string;
+    userId: number;
     expectedGenerationId: string;
     expectedSchemaVersion: number;
     expectedDurableSeq: number;
@@ -2456,11 +2208,10 @@ export class DocumentRepository {
     requestId?: string;
   }): Promise<GenerationSwitchResult> {
     return this.db.transaction(async (tx) => {
-      await readKnowledgeTree(tx, input.tenantId);
+      await readKnowledgeTree(tx);
       const [document] = await tx
         .select({
           id: documents.id,
-          tenantId: documents.tenantId,
           title: documents.title,
           workspaceId: documents.workspaceId,
           catalogId: documents.catalogId,
@@ -2474,18 +2225,11 @@ export class DocumentRepository {
           createdAt: documents.createdAt,
         })
         .from(documents)
-        .where(and(eq(documents.id, input.documentId), eq(documents.tenantId, input.tenantId)))
+        .where(and(eq(documents.id, input.documentId)))
         .for("update")
         .limit(1);
       if (!document || document.status !== "active") return { status: "not-found" };
-      if (
-        !(await hasDocumentPermission(
-          tx,
-          { tenantId: input.tenantId, identityId: input.identityId },
-          input.documentId,
-          "write",
-        ))
-      )
+      if (!(await hasDocumentPermission(tx, { userId: input.userId }, input.documentId, "write")))
         return { status: "not-found" };
 
       const [generation] = await tx
@@ -2543,11 +2287,10 @@ export class DocumentRepository {
         sourceUpdateHash: input.updateHash,
         updateBytes: Buffer.from(input.updateBytes),
         durableSeq,
-        createdBy: input.identityId,
+        createdBy: input.userId,
       });
       await insertDocumentAudit(tx, {
-        tenantId: input.tenantId,
-        actorIdentityId: input.identityId,
+        actorUserId: input.userId,
         action:
           input.targetSchemaVersion === generation.schemaVersion
             ? "document.block-ids-repaired"
@@ -2566,7 +2309,6 @@ export class DocumentRepository {
         },
       });
       await insertMigrationSnapshots(tx, {
-        tenantId: input.tenantId,
         documentId: input.documentId,
         ...input.migrationPersistence,
       });
@@ -2580,7 +2322,6 @@ export class DocumentRepository {
         previousGenerationId: generation.id,
         document: {
           id: document.id,
-          tenantId: document.tenantId,
           title: document.title,
           workspaceId: document.workspaceId,
           catalogId: document.catalogId,
@@ -2603,36 +2344,27 @@ export class DocumentRepository {
 
   async findActiveForAction(
     documentId: string,
-    tenantId: string,
-    identityId: string,
+    userId: number,
     action: PermissionAction,
   ): Promise<ActiveDocument | null> {
-    const row = await this.findActiveRow(documentId, tenantId, identityId);
-    if (
-      !row ||
-      !(await hasDocumentPermission(this.db, { tenantId, identityId }, documentId, action))
-    )
+    const row = await this.findActiveRow(documentId, userId);
+    if (!row || !(await hasDocumentPermission(this.db, { userId }, documentId, action)))
       return null;
     return row;
   }
 
-  private async findActiveRow(
-    documentId: string,
-    tenantId: string,
-    identityId: string,
-  ): Promise<ActiveDocument | null> {
+  private async findActiveRow(documentId: string, userId: number): Promise<ActiveDocument | null> {
     const [row] = await this.db
       .select({
-        canManage: documentActionSql({ tenantId, identityId }, "manage"),
-        canWrite: documentActionSql({ tenantId, identityId }, "write"),
-        offlineCacheAllowed: sql<boolean>`coalesce((select w.offline_cache_allowed from workspaces w where w.tenant_id = ${tenantId} and w.id = documents.workspace_id),false)`,
-        canComment: documentActionSql({ tenantId, identityId }, "comment"),
-        canMove: documentActionSql({ tenantId, identityId }, "move"),
-        canShare: documentActionSql({ tenantId, identityId }, "share"),
-        canExport: documentActionSql({ tenantId, identityId }, "export"),
+        canManage: documentActionSql({ userId }, "manage"),
+        canWrite: documentActionSql({ userId }, "write"),
+        offlineCacheAllowed: sql<boolean>`coalesce((select w.offline_cache_allowed from workspaces w where w.id = documents.workspace_id),false)`,
+        canComment: documentActionSql({ userId }, "comment"),
+        canMove: documentActionSql({ userId }, "move"),
+        canShare: documentActionSql({ userId }, "share"),
+        canExport: documentActionSql({ userId }, "export"),
 
         id: documents.id,
-        tenantId: documents.tenantId,
         title: documents.title,
         workspaceId: documents.workspaceId,
         catalogId: documents.catalogId,
@@ -2657,13 +2389,7 @@ export class DocumentRepository {
           eq(documentGenerations.status, "active"),
         ),
       )
-      .where(
-        and(
-          eq(documents.id, documentId),
-          eq(documents.tenantId, tenantId),
-          eq(documents.status, "active"),
-        ),
-      )
+      .where(and(eq(documents.id, documentId), eq(documents.status, "active")))
       .limit(1);
     return row ?? null;
   }

@@ -531,7 +531,7 @@ export async function documentRoutes(
     },
   );
   typed.put(
-    "/:documentId/acl/:identityId",
+    "/:documentId/acl/:userId",
     {
       schema: {
         operationId: "setDocumentAcl",
@@ -553,7 +553,7 @@ export async function documentRoutes(
       service.setAcl(
         requirePrincipal(request.principal),
         request.params.documentId,
-        request.params.identityId,
+        request.params.userId,
         "actions" in request.body ? request.body.actions : [],
         request.id,
         request.headers["idempotency-key"],
@@ -561,7 +561,7 @@ export async function documentRoutes(
       ),
   );
   typed.delete(
-    "/:documentId/acl/:identityId",
+    "/:documentId/acl/:userId",
     {
       schema: {
         operationId: "removeDocumentAcl",
@@ -581,7 +581,7 @@ export async function documentRoutes(
       await service.removeAcl(
         requirePrincipal(request.principal),
         request.params.documentId,
-        request.params.identityId,
+        request.params.userId,
         request.id,
         request.headers["idempotency-key"],
       );

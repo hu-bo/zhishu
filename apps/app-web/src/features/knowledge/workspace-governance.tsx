@@ -224,7 +224,7 @@ export function WorkspaceGovernancePanel({
             ? run(
                 () =>
                   transferWorkspaceOwnership(workspace.id, {
-                    identityId: member.identityId,
+                    userId: member.userId,
                     revision: security.revision,
                   }),
                 '空间所有权已转移。',

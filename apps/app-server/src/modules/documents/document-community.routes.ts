@@ -63,10 +63,10 @@ export async function documentCommunityRoutes(
                 z
                   .object({
                     id: z.string().uuid(),
-                    authorId: z.string(),
+                    authorId: z.number().int().positive().max(2147483647),
                     authorName: z.string(),
                     body: z.string(),
-                    mentionIds: z.array(z.string()),
+                    mentionIds: z.array(z.number().int().positive().max(2147483647)),
                     createdAt: z.string().datetime(),
                     canDelete: z.boolean(),
                   })
@@ -93,7 +93,7 @@ export async function documentCommunityRoutes(
             id: z.string().uuid(),
             body: z.string().trim().min(1).max(5000),
             mentionIds: z
-              .array(z.string().min(1).max(256))
+              .array(z.number().int().positive().max(2147483647))
               .max(10)
               .default([])
               .refine((ids) => new Set(ids).size === ids.length, "提及成员不能重复"),

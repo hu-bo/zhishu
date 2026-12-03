@@ -1,5 +1,5 @@
 {
-  "id": "35e553fc-c9d2-4c80-9577-60bf691c3cf0",
+  "id": "23dbb7ec-2960-4dc3-97f8-a62716bccd15",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -10,12 +10,6 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -112,12 +106,6 @@
           "name": "ai_artifacts_producer_result_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "run_id",
               "isExpression": false,
               "asc": true,
@@ -144,12 +132,6 @@
         "ai_artifacts_conversation_kind_idx": {
           "name": "ai_artifacts_conversation_kind_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "conversation_id",
               "isExpression": false,
@@ -181,12 +163,10 @@
           "tableFrom": "ai_artifacts",
           "tableTo": "ai_runs",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id",
             "run_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "conversation_id",
             "id"
           ],
@@ -195,10 +175,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "ai_artifacts_tenant_id_id_pk": {
-          "name": "ai_artifacts_tenant_id_id_pk",
+        "ai_artifacts_id_pk": {
+          "name": "ai_artifacts_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -235,15 +214,9 @@
           "primaryKey": false,
           "notNull": true
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "identity_id": {
-          "name": "identity_id",
-          "type": "text",
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -330,13 +303,7 @@
           "name": "ai_conversations_identity_creation_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -355,7 +322,7 @@
             }
           ],
           "isUnique": true,
-          "where": "\"ai_conversations\".\"creation_key\" is not null and \"ai_conversations\".\"identity_id\" is not null",
+          "where": "\"ai_conversations\".\"creation_key\" is not null and \"ai_conversations\".\"user_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -363,12 +330,6 @@
         "ai_conversations_visitor_creation_uq": {
           "name": "ai_conversations_visitor_creation_uq",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "visitor_id",
               "isExpression": false,
@@ -398,13 +359,7 @@
           "name": "ai_conversations_identity_recent_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -430,12 +385,6 @@
         "ai_conversations_site_idx": {
           "name": "ai_conversations_site_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "site_id",
               "isExpression": false,
@@ -482,12 +431,10 @@
           "tableFrom": "ai_conversations",
           "tableTo": "identity_profiles",
           "columnsFrom": [
-            "tenant_id",
-            "identity_id"
+            "user_id"
           ],
           "columnsTo": [
-            "tenant_id",
-            "identity_id"
+            "id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -497,11 +444,9 @@
           "tableFrom": "ai_conversations",
           "tableTo": "qa_sites",
           "columnsFrom": [
-            "tenant_id",
             "site_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -512,11 +457,9 @@
           "tableFrom": "ai_conversations",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "target_document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -524,10 +467,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "ai_conversations_tenant_id_id_pk": {
-          "name": "ai_conversations_tenant_id_id_pk",
+        "ai_conversations_id_pk": {
+          "name": "ai_conversations_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -537,7 +479,7 @@
       "checkConstraints": {
         "ai_conversations_owner_check": {
           "name": "ai_conversations_owner_check",
-          "value": "(\"ai_conversations\".\"identity_id\" is not null) <> (\"ai_conversations\".\"visitor_id\" is not null)"
+          "value": "(\"ai_conversations\".\"user_id\" is not null) <> (\"ai_conversations\".\"visitor_id\" is not null)"
         },
         "ai_conversations_visitor_site_check": {
           "name": "ai_conversations_visitor_site_check",
@@ -562,12 +504,6 @@
       "name": "ai_events",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "conversation_id": {
           "name": "conversation_id",
           "type": "text",
@@ -613,11 +549,9 @@
           "tableFrom": "ai_events",
           "tableTo": "ai_conversations",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -625,10 +559,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "ai_events_tenant_id_conversation_id_sequence_pk": {
-          "name": "ai_events_tenant_id_conversation_id_sequence_pk",
+        "ai_events_conversation_id_sequence_pk": {
+          "name": "ai_events_conversation_id_sequence_pk",
           "columns": [
-            "tenant_id",
             "conversation_id",
             "sequence"
           ]
@@ -654,12 +587,6 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -725,12 +652,6 @@
           "name": "ai_messages_client_id_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "conversation_id",
               "isExpression": false,
               "asc": true,
@@ -752,12 +673,6 @@
         "ai_messages_run_user_uq": {
           "name": "ai_messages_run_user_uq",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "conversation_id",
               "isExpression": false,
@@ -781,12 +696,6 @@
           "name": "ai_messages_run_assistant_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "conversation_id",
               "isExpression": false,
               "asc": true,
@@ -808,12 +717,6 @@
         "ai_messages_conversation_page_idx": {
           "name": "ai_messages_conversation_page_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "conversation_id",
               "isExpression": false,
@@ -845,11 +748,9 @@
           "tableFrom": "ai_messages",
           "tableTo": "ai_conversations",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -860,12 +761,10 @@
           "tableFrom": "ai_messages",
           "tableTo": "ai_runs",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id",
             "run_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "conversation_id",
             "id"
           ],
@@ -874,10 +773,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "ai_messages_tenant_id_id_pk": {
-          "name": "ai_messages_tenant_id_id_pk",
+        "ai_messages_id_pk": {
+          "name": "ai_messages_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -910,12 +808,6 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -1022,42 +914,9 @@
         }
       },
       "indexes": {
-        "ai_runs_tenant_conversation_id_uq": {
-          "name": "ai_runs_tenant_conversation_id_uq",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "conversation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "ai_runs_idempotency_uq": {
           "name": "ai_runs_idempotency_uq",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "conversation_id",
               "isExpression": false,
@@ -1080,12 +939,6 @@
           "name": "ai_runs_conversation_active_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "conversation_id",
               "isExpression": false,
               "asc": true,
@@ -1101,12 +954,6 @@
         "ai_runs_conversation_recent_idx": {
           "name": "ai_runs_conversation_recent_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "conversation_id",
               "isExpression": false,
@@ -1180,11 +1027,9 @@
           "tableFrom": "ai_runs",
           "tableTo": "ai_conversations",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -1192,15 +1037,23 @@
         }
       },
       "compositePrimaryKeys": {
-        "ai_runs_tenant_id_id_pk": {
-          "name": "ai_runs_tenant_id_id_pk",
+        "ai_runs_id_pk": {
+          "name": "ai_runs_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
       },
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "ai_runs_conversation_id_uq": {
+          "name": "ai_runs_conversation_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "conversation_id",
+            "id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "ai_runs_status_check": {
@@ -1226,15 +1079,9 @@
       "name": "api_idempotency_records",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "subject_id": {
           "name": "subject_id",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -1300,12 +1147,25 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "api_idempotency_records_subject_id_identity_profiles_id_fk": {
+          "name": "api_idempotency_records_subject_id_identity_profiles_id_fk",
+          "tableFrom": "api_idempotency_records",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "subject_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {
         "api_idempotency_records_pk": {
           "name": "api_idempotency_records_pk",
           "columns": [
-            "tenant_id",
             "subject_id",
             "operation_id",
             "key_hash"
@@ -1338,12 +1198,6 @@
       "name": "asset_references",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "document_id": {
           "name": "document_id",
           "type": "text",
@@ -1387,12 +1241,6 @@
           "name": "asset_references_asset_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "asset_id",
               "isExpression": false,
               "asc": true,
@@ -1407,12 +1255,6 @@
         "asset_references_generation_seq_idx": {
           "name": "asset_references_generation_seq_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "document_id",
               "isExpression": false,
@@ -1439,16 +1281,14 @@
         }
       },
       "foreignKeys": {
-        "asset_references_tenant_document_fk": {
-          "name": "asset_references_tenant_document_fk",
+        "asset_references_document_fk": {
+          "name": "asset_references_document_fk",
           "tableFrom": "asset_references",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -1489,12 +1329,10 @@
           "tableFrom": "asset_references",
           "tableTo": "assets",
           "columnsFrom": [
-            "tenant_id",
             "document_id",
             "asset_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "document_id",
             "id"
           ],
@@ -1503,10 +1341,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "asset_references_tenant_id_document_id_generation_id_durable_seq_asset_id_block_id_pk": {
-          "name": "asset_references_tenant_id_document_id_generation_id_durable_seq_asset_id_block_id_pk",
+        "asset_references_document_id_generation_id_durable_seq_asset_id_block_id_pk": {
+          "name": "asset_references_document_id_generation_id_durable_seq_asset_id_block_id_pk",
           "columns": [
-            "tenant_id",
             "document_id",
             "generation_id",
             "durable_seq",
@@ -1528,12 +1365,6 @@
           "name": "id",
           "type": "text",
           "primaryKey": true,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
           "notNull": true
         },
         "document_id": {
@@ -1581,7 +1412,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -1606,33 +1437,6 @@
         }
       },
       "indexes": {
-        "assets_tenant_document_id_uq": {
-          "name": "assets_tenant_document_id_uq",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "document_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "assets_object_key_uq": {
           "name": "assets_object_key_uq",
           "columns": [
@@ -1670,9 +1474,32 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "assets_created_by_identity_profiles_id_fk": {
+          "name": "assets_created_by_identity_profiles_id_fk",
+          "tableFrom": "assets",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "assets_document_id_uq": {
+          "name": "assets_document_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "document_id",
+            "id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "assets_size_check": {
@@ -1707,12 +1534,6 @@
             "cycle": false
           }
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "workspace_id": {
           "name": "workspace_id",
           "type": "text",
@@ -1727,7 +1548,7 @@
         },
         "actor_id": {
           "name": "actor_id",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -1762,12 +1583,6 @@
           "name": "authorization_events_workspace_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
@@ -1786,7 +1601,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "authorization_events_actor_id_identity_profiles_id_fk": {
+          "name": "authorization_events_actor_id_identity_profiles_id_fk",
+          "tableFrom": "authorization_events",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -1797,12 +1626,6 @@
       "name": "catalogs",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "id": {
           "name": "id",
           "type": "text",
@@ -1849,7 +1672,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -1873,12 +1696,6 @@
           "name": "catalogs_workspace_root_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
@@ -1894,12 +1711,6 @@
         "catalogs_workspace_parent_idx": {
           "name": "catalogs_workspace_parent_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "workspace_id",
               "isExpression": false,
@@ -1932,16 +1743,27 @@
         }
       },
       "foreignKeys": {
+        "catalogs_created_by_identity_profiles_id_fk": {
+          "name": "catalogs_created_by_identity_profiles_id_fk",
+          "tableFrom": "catalogs",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "catalogs_workspace_fk": {
           "name": "catalogs_workspace_fk",
           "tableFrom": "catalogs",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -1952,11 +1774,9 @@
           "tableFrom": "catalogs",
           "tableTo": "catalogs",
           "columnsFrom": [
-            "tenant_id",
             "parent_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -1964,10 +1784,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "catalogs_tenant_id_id_pk": {
-          "name": "catalogs_tenant_id_id_pk",
+        "catalogs_id_pk": {
+          "name": "catalogs_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -2039,7 +1858,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -2094,27 +1913,6 @@
           "method": "btree",
           "with": {}
         },
-        "collaboration_updates_generation_seq_uq": {
-          "name": "collaboration_updates_generation_seq_uq",
-          "columns": [
-            {
-              "expression": "generation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "durable_seq",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "collaboration_updates_document_generation_seq_idx": {
           "name": "collaboration_updates_document_generation_seq_idx",
           "columns": [
@@ -2144,6 +1942,19 @@
         }
       },
       "foreignKeys": {
+        "collaboration_updates_created_by_identity_profiles_id_fk": {
+          "name": "collaboration_updates_created_by_identity_profiles_id_fk",
+          "tableFrom": "collaboration_updates",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "collaboration_updates_generation_fk": {
           "name": "collaboration_updates_generation_fk",
           "tableFrom": "collaboration_updates",
@@ -2161,7 +1972,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "collaboration_updates_generation_seq_uq": {
+          "name": "collaboration_updates_generation_seq_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "generation_id",
+            "durable_seq"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -2177,15 +1997,9 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "actor_identity_id": {
-          "name": "actor_identity_id",
-          "type": "text",
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -2229,15 +2043,9 @@
         }
       },
       "indexes": {
-        "document_audit_events_tenant_created_idx": {
-          "name": "document_audit_events_tenant_created_idx",
+        "document_audit_events_created_idx": {
+          "name": "document_audit_events_created_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "created_at",
               "isExpression": false,
@@ -2259,12 +2067,6 @@
         "document_audit_events_request_idx": {
           "name": "document_audit_events_request_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "request_id",
               "isExpression": false,
@@ -2293,12 +2095,6 @@
           "name": "document_audit_events_resource_created_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "resource_id",
               "isExpression": false,
               "asc": true,
@@ -2323,7 +2119,21 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "document_audit_events_actor_user_id_identity_profiles_id_fk": {
+          "name": "document_audit_events_actor_user_id_identity_profiles_id_fk",
+          "tableFrom": "document_audit_events",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -2346,12 +2156,6 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "document_id": {
           "name": "document_id",
           "type": "text",
@@ -2360,7 +2164,7 @@
         },
         "author_id": {
           "name": "author_id",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -2390,12 +2194,6 @@
           "name": "document_comments_document_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
@@ -2421,16 +2219,27 @@
         }
       },
       "foreignKeys": {
+        "document_comments_author_id_identity_profiles_id_fk": {
+          "name": "document_comments_author_id_identity_profiles_id_fk",
+          "tableFrom": "document_comments",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "author_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "document_comments_document_fk": {
           "name": "document_comments_document_fk",
           "tableFrom": "document_comments",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -2447,21 +2256,15 @@
       "name": "document_favorites",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "document_id": {
           "name": "document_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "identity_id": {
-          "name": "identity_id",
-          "type": "text",
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -2478,13 +2281,7 @@
           "name": "document_favorites_identity_created_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -2503,16 +2300,27 @@
         }
       },
       "foreignKeys": {
-        "document_favorites_tenant_document_fk": {
-          "name": "document_favorites_tenant_document_fk",
+        "document_favorites_user_id_identity_profiles_id_fk": {
+          "name": "document_favorites_user_id_identity_profiles_id_fk",
+          "tableFrom": "document_favorites",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "document_favorites_document_fk": {
+          "name": "document_favorites_document_fk",
           "tableFrom": "document_favorites",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -2520,12 +2328,11 @@
         }
       },
       "compositePrimaryKeys": {
-        "document_favorites_tenant_id_document_id_identity_id_pk": {
-          "name": "document_favorites_tenant_id_document_id_identity_id_pk",
+        "document_favorites_document_id_user_id_pk": {
+          "name": "document_favorites_document_id_user_id_pk",
           "columns": [
-            "tenant_id",
             "document_id",
-            "identity_id"
+            "user_id"
           ]
         }
       },
@@ -2625,27 +2432,6 @@
         }
       },
       "indexes": {
-        "document_generations_document_id_id_uq": {
-          "name": "document_generations_document_id_id_uq",
-          "columns": [
-            {
-              "expression": "document_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "document_generations_one_active_per_document_uq": {
           "name": "document_generations_one_active_per_document_uq",
           "columns": [
@@ -2700,7 +2486,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "document_generations_document_id_id_uq": {
+          "name": "document_generations_document_id_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "document_id",
+            "id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "document_generations_seq_check": {
@@ -2718,12 +2513,6 @@
       "name": "document_indexes",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "document_id": {
           "name": "document_id",
           "type": "text",
@@ -2831,10 +2620,9 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "document_indexes_tenant_id_document_id_pk": {
-          "name": "document_indexes_tenant_id_document_id_pk",
+        "document_indexes_document_id_pk": {
+          "name": "document_indexes_document_id_pk",
           "columns": [
-            "tenant_id",
             "document_id"
           ]
         }
@@ -2848,12 +2636,6 @@
       "name": "document_migration_snapshots",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "document_id": {
           "name": "document_id",
           "type": "text",
@@ -2921,12 +2703,6 @@
           "name": "document_migration_snapshots_document_created_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
@@ -2946,16 +2722,14 @@
         }
       },
       "foreignKeys": {
-        "document_migration_snapshots_tenant_document_fk": {
-          "name": "document_migration_snapshots_tenant_document_fk",
+        "document_migration_snapshots_document_fk": {
+          "name": "document_migration_snapshots_document_fk",
           "tableFrom": "document_migration_snapshots",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -2963,10 +2737,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "document_migration_snapshots_tenant_id_document_id_migration_id_step_index_pk": {
-          "name": "document_migration_snapshots_tenant_id_document_id_migration_id_step_index_pk",
+        "document_migration_snapshots_document_id_migration_id_step_index_pk": {
+          "name": "document_migration_snapshots_document_id_migration_id_step_index_pk",
           "columns": [
-            "tenant_id",
             "document_id",
             "migration_id",
             "step_index"
@@ -2991,21 +2764,15 @@
       "name": "document_recents",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "document_id": {
           "name": "document_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "identity_id": {
-          "name": "identity_id",
-          "type": "text",
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -3022,13 +2789,7 @@
           "name": "document_recents_identity_opened_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -3047,16 +2808,27 @@
         }
       },
       "foreignKeys": {
-        "document_recents_tenant_document_fk": {
-          "name": "document_recents_tenant_document_fk",
+        "document_recents_user_id_identity_profiles_id_fk": {
+          "name": "document_recents_user_id_identity_profiles_id_fk",
+          "tableFrom": "document_recents",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "document_recents_document_fk": {
+          "name": "document_recents_document_fk",
           "tableFrom": "document_recents",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -3064,12 +2836,11 @@
         }
       },
       "compositePrimaryKeys": {
-        "document_recents_tenant_id_document_id_identity_id_pk": {
-          "name": "document_recents_tenant_id_document_id_identity_id_pk",
+        "document_recents_document_id_user_id_pk": {
+          "name": "document_recents_document_id_user_id_pk",
           "columns": [
-            "tenant_id",
             "document_id",
-            "identity_id"
+            "user_id"
           ]
         }
       },
@@ -3082,12 +2853,6 @@
       "name": "document_shares",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "id": {
           "name": "id",
           "type": "text",
@@ -3127,7 +2892,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -3147,42 +2912,9 @@
         }
       },
       "indexes": {
-        "document_shares_resource_uq": {
-          "name": "document_shares_resource_uq",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "document_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "document_shares_document_created_idx": {
           "name": "document_shares_document_created_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "document_id",
               "isExpression": false,
@@ -3203,16 +2935,27 @@
         }
       },
       "foreignKeys": {
+        "document_shares_created_by_identity_profiles_id_fk": {
+          "name": "document_shares_created_by_identity_profiles_id_fk",
+          "tableFrom": "document_shares",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "document_shares_document_fk": {
           "name": "document_shares_document_fk",
           "tableFrom": "document_shares",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -3220,15 +2963,23 @@
         }
       },
       "compositePrimaryKeys": {
-        "document_shares_tenant_id_id_pk": {
-          "name": "document_shares_tenant_id_id_pk",
+        "document_shares_id_pk": {
+          "name": "document_shares_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
       },
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "document_shares_resource_uq": {
+          "name": "document_shares_resource_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "document_id",
+            "id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "document_shares_kind_check": {
@@ -3258,12 +3009,6 @@
           "name": "id",
           "type": "text",
           "primaryKey": true,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
           "notNull": true
         },
         "document_id": {
@@ -3299,7 +3044,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -3355,12 +3100,6 @@
           "name": "document_versions_document_created_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
@@ -3381,12 +3120,6 @@
         "document_versions_generation_kind_created_idx": {
           "name": "document_versions_generation_kind_created_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "document_id",
               "isExpression": false,
@@ -3419,16 +3152,27 @@
         }
       },
       "foreignKeys": {
-        "document_versions_tenant_document_fk": {
-          "name": "document_versions_tenant_document_fk",
+        "document_versions_created_by_identity_profiles_id_fk": {
+          "name": "document_versions_created_by_identity_profiles_id_fk",
+          "tableFrom": "document_versions",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "document_versions_document_fk": {
+          "name": "document_versions_document_fk",
           "tableFrom": "document_versions",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -3479,13 +3223,6 @@
           "primaryKey": true,
           "notNull": true
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'local'"
-        },
         "title": {
           "name": "title",
           "type": "text",
@@ -3527,7 +3264,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -3578,12 +3315,6 @@
           "name": "documents_catalog_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
@@ -3617,12 +3348,6 @@
           "name": "documents_workspace_access_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
@@ -3640,63 +3365,9 @@
           "method": "btree",
           "with": {}
         },
-        "documents_tenant_id_id_uq": {
-          "name": "documents_tenant_id_id_uq",
+        "documents_created_idx": {
+          "name": "documents_created_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "documents_tenant_workspace_id_uq": {
-          "name": "documents_tenant_workspace_id_uq",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "documents_tenant_created_idx": {
-          "name": "documents_tenant_created_idx",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "created_at",
               "isExpression": false,
@@ -3717,16 +3388,27 @@
         }
       },
       "foreignKeys": {
+        "documents_created_by_identity_profiles_id_fk": {
+          "name": "documents_created_by_identity_profiles_id_fk",
+          "tableFrom": "documents",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "documents_workspace_fk": {
           "name": "documents_workspace_fk",
           "tableFrom": "documents",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -3737,11 +3419,9 @@
           "tableFrom": "documents",
           "tableTo": "catalogs",
           "columnsFrom": [
-            "tenant_id",
             "catalog_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -3749,7 +3429,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "documents_workspace_id_uq": {
+          "name": "documents_workspace_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "workspace_id",
+            "id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "documents_position_check": {
@@ -3775,11 +3464,22 @@
       "name": "identity_profiles",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "identity_profiles_id_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "2147483647",
+            "cache": "1",
+            "cycle": false
+          }
         },
         "identity_id": {
           "name": "identity_id",
@@ -3816,16 +3516,16 @@
       },
       "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "identity_profiles_tenant_id_identity_id_pk": {
-          "name": "identity_profiles_tenant_id_identity_id_pk",
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "identity_profiles_identity_id_unique": {
+          "name": "identity_profiles_identity_id_unique",
+          "nullsNotDistinct": false,
           "columns": [
-            "tenant_id",
             "identity_id"
           ]
         }
       },
-      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -3834,15 +3534,9 @@
       "name": "knowledge_preset_installations",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "identity_id": {
-          "name": "identity_id",
-          "type": "text",
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -3877,12 +3571,6 @@
           "name": "knowledge_preset_installations_document_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
@@ -3895,13 +3583,26 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "knowledge_preset_installations_user_id_identity_profiles_id_fk": {
+          "name": "knowledge_preset_installations_user_id_identity_profiles_id_fk",
+          "tableFrom": "knowledge_preset_installations",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {
-        "knowledge_preset_installations_tenant_id_identity_id_workspace_id_preset_id_pk": {
-          "name": "knowledge_preset_installations_tenant_id_identity_id_workspace_id_preset_id_pk",
+        "knowledge_preset_installations_user_id_workspace_id_preset_id_pk": {
+          "name": "knowledge_preset_installations_user_id_workspace_id_preset_id_pk",
           "columns": [
-            "tenant_id",
-            "identity_id",
+            "user_id",
             "workspace_id",
             "preset_id"
           ]
@@ -3923,21 +3624,15 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "recipient_id": {
           "name": "recipient_id",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
         "actor_id": {
           "name": "actor_id",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -3990,12 +3685,6 @@
           "name": "notifications_recipient_event_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "recipient_id",
               "isExpression": false,
               "asc": true,
@@ -4016,12 +3705,6 @@
         "notifications_recipient_created_idx": {
           "name": "notifications_recipient_created_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "recipient_id",
               "isExpression": false,
@@ -4050,12 +3733,6 @@
           "name": "notifications_unread_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "recipient_id",
               "isExpression": false,
               "asc": true,
@@ -4069,7 +3746,34 @@
           "with": {}
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "notifications_recipient_id_identity_profiles_id_fk": {
+          "name": "notifications_recipient_id_identity_profiles_id_fk",
+          "tableFrom": "notifications",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "recipient_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "notifications_actor_id_identity_profiles_id_fk": {
+          "name": "notifications_actor_id_identity_profiles_id_fk",
+          "tableFrom": "notifications",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "actor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -4087,12 +3791,6 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -4117,7 +3815,7 @@
         },
         "approved_by": {
           "name": "approved_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -4154,12 +3852,6 @@
           "name": "qa_site_documents_source_document_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "source_id",
               "isExpression": false,
               "asc": true,
@@ -4181,12 +3873,6 @@
           "name": "qa_site_documents_document_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
@@ -4201,12 +3887,6 @@
         "qa_site_documents_workspace_idx": {
           "name": "qa_site_documents_workspace_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "workspace_id",
               "isExpression": false,
@@ -4227,17 +3907,28 @@
         }
       },
       "foreignKeys": {
+        "qa_site_documents_approved_by_identity_profiles_id_fk": {
+          "name": "qa_site_documents_approved_by_identity_profiles_id_fk",
+          "tableFrom": "qa_site_documents",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "qa_site_documents_source_fk": {
           "name": "qa_site_documents_source_fk",
           "tableFrom": "qa_site_documents",
           "tableTo": "qa_site_sources",
           "columnsFrom": [
-            "tenant_id",
             "source_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id",
             "workspace_id"
           ],
@@ -4249,12 +3940,10 @@
           "tableFrom": "qa_site_documents",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "workspace_id",
             "id"
           ],
@@ -4263,10 +3952,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "qa_site_documents_tenant_id_id_pk": {
-          "name": "qa_site_documents_tenant_id_id_pk",
+        "qa_site_documents_id_pk": {
+          "name": "qa_site_documents_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -4295,12 +3983,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "site_id": {
           "name": "site_id",
           "type": "text",
@@ -4321,7 +4003,7 @@
         },
         "granted_by": {
           "name": "granted_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -4345,40 +4027,7 @@
           "name": "qa_site_sources_site_workspace_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "site_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "workspace_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "qa_site_sources_tenant_id_workspace_uq": {
-          "name": "qa_site_sources_tenant_id_workspace_uq",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4399,12 +4048,6 @@
           "name": "qa_site_sources_workspace_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
@@ -4418,16 +4061,27 @@
         }
       },
       "foreignKeys": {
+        "qa_site_sources_granted_by_identity_profiles_id_fk": {
+          "name": "qa_site_sources_granted_by_identity_profiles_id_fk",
+          "tableFrom": "qa_site_sources",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "granted_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "qa_site_sources_site_fk": {
           "name": "qa_site_sources_site_fk",
           "tableFrom": "qa_site_sources",
           "tableTo": "qa_sites",
           "columnsFrom": [
-            "tenant_id",
             "site_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -4438,11 +4092,9 @@
           "tableFrom": "qa_site_sources",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -4450,15 +4102,23 @@
         }
       },
       "compositePrimaryKeys": {
-        "qa_site_sources_tenant_id_id_pk": {
-          "name": "qa_site_sources_tenant_id_id_pk",
+        "qa_site_sources_id_pk": {
+          "name": "qa_site_sources_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
       },
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "qa_site_sources_id_workspace_uq": {
+          "name": "qa_site_sources_id_workspace_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "workspace_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -4469,12 +4129,6 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -4567,7 +4221,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -4602,30 +4256,9 @@
           "method": "btree",
           "with": {}
         },
-        "qa_sites_id_uq": {
-          "name": "qa_sites_id_uq",
+        "qa_sites_workspace_created_idx": {
+          "name": "qa_sites_workspace_created_idx",
           "columns": [
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "qa_sites_tenant_idx": {
-          "name": "qa_sites_tenant_idx",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "owner_workspace_id",
               "isExpression": false,
@@ -4646,16 +4279,27 @@
         }
       },
       "foreignKeys": {
+        "qa_sites_created_by_identity_profiles_id_fk": {
+          "name": "qa_sites_created_by_identity_profiles_id_fk",
+          "tableFrom": "qa_sites",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "qa_sites_owner_workspace_fk": {
           "name": "qa_sites_owner_workspace_fk",
           "tableFrom": "qa_sites",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "owner_workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",
@@ -4663,10 +4307,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "qa_sites_tenant_id_id_pk": {
-          "name": "qa_sites_tenant_id_id_pk",
+        "qa_sites_id_pk": {
+          "name": "qa_sites_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -4704,12 +4347,6 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "workspace_id": {
           "name": "workspace_id",
           "type": "text",
@@ -4734,9 +4371,9 @@
           "primaryKey": false,
           "notNull": false
         },
-        "identity_id": {
-          "name": "identity_id",
-          "type": "text",
+        "user_id": {
+          "name": "user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -4748,7 +4385,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -4772,19 +4409,13 @@
           "name": "resource_acl_workspace_subject_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4799,19 +4430,13 @@
           "name": "resource_acl_catalog_subject_role_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "catalog_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4832,19 +4457,13 @@
           "name": "resource_acl_document_subject_role_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4866,19 +4485,13 @@
           "name": "resource_acl_document_source_role_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "document_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4905,13 +4518,7 @@
           "name": "resource_acl_subject_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "identity_id",
+              "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -4924,62 +4531,80 @@
         }
       },
       "foreignKeys": {
-        "resource_acl_tenant_id_workspace_id_workspaces_tenant_id_id_fk": {
-          "name": "resource_acl_tenant_id_workspace_id_workspaces_tenant_id_id_fk",
+        "resource_acl_user_id_identity_profiles_id_fk": {
+          "name": "resource_acl_user_id_identity_profiles_id_fk",
+          "tableFrom": "resource_acl",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "resource_acl_created_by_identity_profiles_id_fk": {
+          "name": "resource_acl_created_by_identity_profiles_id_fk",
+          "tableFrom": "resource_acl",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "resource_acl_workspace_id_workspaces_id_fk": {
+          "name": "resource_acl_workspace_id_workspaces_id_fk",
           "tableFrom": "resource_acl",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "resource_acl_tenant_id_catalog_id_catalogs_tenant_id_id_fk": {
-          "name": "resource_acl_tenant_id_catalog_id_catalogs_tenant_id_id_fk",
+        "resource_acl_catalog_id_catalogs_id_fk": {
+          "name": "resource_acl_catalog_id_catalogs_id_fk",
           "tableFrom": "resource_acl",
           "tableTo": "catalogs",
           "columnsFrom": [
-            "tenant_id",
             "catalog_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "resource_acl_tenant_id_document_id_documents_tenant_id_id_fk": {
-          "name": "resource_acl_tenant_id_document_id_documents_tenant_id_id_fk",
+        "resource_acl_document_id_documents_id_fk": {
+          "name": "resource_acl_document_id_documents_id_fk",
           "tableFrom": "resource_acl",
           "tableTo": "documents",
           "columnsFrom": [
-            "tenant_id",
             "document_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "resource_acl_tenant_id_document_id_source_share_id_document_shares_tenant_id_document_id_id_fk": {
-          "name": "resource_acl_tenant_id_document_id_source_share_id_document_shares_tenant_id_document_id_id_fk",
+        "resource_acl_document_id_source_share_id_document_shares_document_id_id_fk": {
+          "name": "resource_acl_document_id_source_share_id_document_shares_document_id_id_fk",
           "tableFrom": "resource_acl",
           "tableTo": "document_shares",
           "columnsFrom": [
-            "tenant_id",
             "document_id",
             "source_share_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "document_id",
             "id"
           ],
@@ -5010,12 +4635,6 @@
       "name": "role_permissions",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "workspace_id": {
           "name": "workspace_id",
           "type": "text",
@@ -5042,13 +4661,13 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
         "updated_by": {
           "name": "updated_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -5069,16 +4688,40 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "role_permissions_tenant_id_workspace_id_workspaces_tenant_id_id_fk": {
-          "name": "role_permissions_tenant_id_workspace_id_workspaces_tenant_id_id_fk",
+        "role_permissions_created_by_identity_profiles_id_fk": {
+          "name": "role_permissions_created_by_identity_profiles_id_fk",
+          "tableFrom": "role_permissions",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "role_permissions_updated_by_identity_profiles_id_fk": {
+          "name": "role_permissions_updated_by_identity_profiles_id_fk",
+          "tableFrom": "role_permissions",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "updated_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "role_permissions_workspace_id_workspaces_id_fk": {
+          "name": "role_permissions_workspace_id_workspaces_id_fk",
           "tableFrom": "role_permissions",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -5086,10 +4729,9 @@
         }
       },
       "compositePrimaryKeys": {
-        "role_permissions_tenant_id_workspace_id_resource_type_role_pk": {
-          "name": "role_permissions_tenant_id_workspace_id_resource_type_role_pk",
+        "role_permissions_workspace_id_resource_type_role_pk": {
+          "name": "role_permissions_workspace_id_resource_type_role_pk",
           "columns": [
-            "tenant_id",
             "workspace_id",
             "resource_type",
             "role"
@@ -5125,12 +4767,6 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "workspace_id": {
           "name": "workspace_id",
           "type": "text",
@@ -5151,7 +4787,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -5182,7 +4818,7 @@
         },
         "accepted_by": {
           "name": "accepted_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         }
@@ -5207,12 +4843,6 @@
           "name": "workspace_invitations_workspace_idx",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "workspace_id",
               "isExpression": false,
               "asc": true,
@@ -5232,16 +4862,40 @@
         }
       },
       "foreignKeys": {
+        "workspace_invitations_created_by_identity_profiles_id_fk": {
+          "name": "workspace_invitations_created_by_identity_profiles_id_fk",
+          "tableFrom": "workspace_invitations",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "workspace_invitations_accepted_by_identity_profiles_id_fk": {
+          "name": "workspace_invitations_accepted_by_identity_profiles_id_fk",
+          "tableFrom": "workspace_invitations",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "accepted_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "workspace_invitations_workspace_fk": {
           "name": "workspace_invitations_workspace_fk",
           "tableFrom": "workspace_invitations",
           "tableTo": "workspaces",
           "columnsFrom": [
-            "tenant_id",
             "workspace_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "cascade",
@@ -5263,12 +4917,6 @@
       "name": "workspaces",
       "schema": "",
       "columns": {
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
         "id": {
           "name": "id",
           "type": "text",
@@ -5288,9 +4936,9 @@
           "notNull": true,
           "default": "'unclassified'"
         },
-        "owner_identity_id": {
-          "name": "owner_identity_id",
-          "type": "text",
+        "owner_user_id": {
+          "name": "owner_user_id",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -5323,7 +4971,7 @@
         },
         "created_by": {
           "name": "created_by",
-          "type": "text",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -5336,12 +4984,38 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "workspaces_owner_user_id_identity_profiles_id_fk": {
+          "name": "workspaces_owner_user_id_identity_profiles_id_fk",
+          "tableFrom": "workspaces",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "owner_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "workspaces_created_by_identity_profiles_id_fk": {
+          "name": "workspaces_created_by_identity_profiles_id_fk",
+          "tableFrom": "workspaces",
+          "tableTo": "identity_profiles",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {
-        "workspaces_tenant_id_id_pk": {
-          "name": "workspaces_tenant_id_id_pk",
+        "workspaces_id_pk": {
+          "name": "workspaces_id_pk",
           "columns": [
-            "tenant_id",
             "id"
           ]
         }
@@ -5355,7 +5029,7 @@
         },
         "workspaces_personal_owner_check": {
           "name": "workspaces_personal_owner_check",
-          "value": "\"workspaces\".\"kind\" <> 'personal' or length(btrim(\"workspaces\".\"created_by\")) > 0"
+          "value": "\"workspaces\".\"kind\" <> 'personal' or \"workspaces\".\"created_by\" > 0"
         }
       },
       "isRLSEnabled": false
@@ -5368,12 +5042,6 @@
           "name": "id",
           "type": "text",
           "primaryKey": true,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
           "notNull": true
         },
         "conversation_id": {
@@ -5432,12 +5100,6 @@
           "name": "ai_image_jobs_run_tool_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "run_id",
               "isExpression": false,
               "asc": true,
@@ -5458,12 +5120,6 @@
         "ai_image_jobs_conversation_idx": {
           "name": "ai_image_jobs_conversation_idx",
           "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "conversation_id",
               "isExpression": false,
@@ -5489,12 +5145,10 @@
           "tableFrom": "ai_image_jobs",
           "tableTo": "ai_runs",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id",
             "run_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "conversation_id",
             "id"
           ],
@@ -5525,12 +5179,6 @@
           "name": "id",
           "type": "text",
           "primaryKey": true,
-          "notNull": true
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "text",
-          "primaryKey": false,
           "notNull": true
         },
         "conversation_id": {
@@ -5589,12 +5237,6 @@
           "name": "ai_sessions_conversation_revision_uq",
           "columns": [
             {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "conversation_id",
               "isExpression": false,
               "asc": true,
@@ -5619,11 +5261,9 @@
           "tableFrom": "ai_sessions",
           "tableTo": "ai_conversations",
           "columnsFrom": [
-            "tenant_id",
             "conversation_id"
           ],
           "columnsTo": [
-            "tenant_id",
             "id"
           ],
           "onDelete": "no action",

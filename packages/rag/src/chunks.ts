@@ -73,12 +73,7 @@ export function configurationFingerprint(options: IndexOptions): string {
 export function sourceSnapshotId(source: RagDocumentSource): string {
   if ("durableSeq" in source && !Number.isSafeInteger(source.durableSeq))
     throw new Error("UNSAFE_DURABLE_SEQ");
-  // Ignore the retired counter on legacy inputs, and invalidate old evidence IDs.
-  if ("documentId" in source) {
-    const snapshot = { ...source };
-    delete snapshot.snapshotRevision;
-    return `snapshot_${digest(["generation-snapshot-v2", snapshot])}`;
-  }
+  if ("documentId" in source) return `snapshot_${digest(["generation-snapshot-v2", source])}`;
   return `snapshot_${digest(source)}`;
 }
 

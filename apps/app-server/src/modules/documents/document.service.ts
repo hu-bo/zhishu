@@ -69,8 +69,8 @@ function migrationPersistence(stepSnapshots: readonly ContentMigrationStepSnapsh
   return stepSnapshots.length > 0 ? { migrationId: randomUUID(), stepSnapshots } : undefined;
 }
 
-function collaborationPresenceColor(identityId: string): string {
-  const digest = createHash("sha256").update(identityId).digest();
+function collaborationPresenceColor(userId: number): string {
+  const digest = createHash("sha256").update(String(userId)).digest();
   return collaborationPresenceColors[digest[0]! % collaborationPresenceColors.length]!;
 }
 
@@ -95,7 +95,6 @@ export type DuplicateBlockIdRepairResult =
 function presentDocument(document: ActiveDocument) {
   return {
     id: document.id,
-    tenantId: document.tenantId,
     title: document.title,
     workspaceId: document.workspaceId ?? "ws_default",
     catalogId: document.catalogId ?? "",
@@ -180,7 +179,7 @@ export class DocumentService {
     private readonly collaboration: CollaborationOptions,
     private readonly sessionRevoker: CollaborationSessionRevoker,
     private readonly migration: DocumentMigrationOptions,
-    private readonly maxDocumentsPerTenant: number,
+    private readonly maxDocuments: number,
   ) {}
 
   private async replayDocumentYDoc(
@@ -223,12 +222,11 @@ export class DocumentService {
         }
       : undefined;
     const document = await this.repository.create(
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       input.title,
       { schemaVersion: this.migration.targetSchemaVersion, extensions: [] },
       requestId,
-      this.maxDocumentsPerTenant,
+      this.maxDocuments,
       undefined,
       idempotency,
       undefined,
@@ -256,8 +254,7 @@ export class DocumentService {
       : undefined;
     if (idempotency) {
       const replay = await this.repository.findDocumentIdempotencyReplay({
-        tenantId: principal.tenantId,
-        subjectId: principal.identityId,
+        subjectId: principal.userId,
         idempotency,
       });
       if (replay) return this.get(principal, replay.id);
@@ -265,8 +262,7 @@ export class DocumentService {
 
     const template = await this.repository.findActiveForAction(
       templateId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "export",
     );
     if (!template) throw new DomainError("NOT_FOUND", "An accessible template was not found");
@@ -321,8 +317,7 @@ export class DocumentService {
       }
 
       const result = await this.repository.copyTemplate({
-        tenantId: principal.tenantId,
-        identityId: principal.identityId,
+        userId: principal.userId,
         templateId,
         expectedGenerationId: template.generationId,
         expectedDurableSeq: template.durableSeq,
@@ -330,7 +325,7 @@ export class DocumentService {
         schemaVersion: this.migration.targetSchemaVersion,
         extensions: template.extensions,
         requestId,
-        maxDocumentsPerTenant: this.maxDocumentsPerTenant,
+        maxDocuments: this.maxDocuments,
         ...(idempotency ? { idempotency } : {}),
         ...(initialUpdate ? { initialUpdate } : {}),
         ...(migrationArchive ? { migrationPersistence: migrationArchive } : {}),
@@ -342,8 +337,8 @@ export class DocumentService {
         throw new DomainError("CONFLICT", "The template changed while it was being copied");
       }
       if (result.status === "quota-exceeded") {
-        throw new DomainError("RESOURCE_LIMIT", "The tenant document limit has been reached", {
-          limit: this.maxDocumentsPerTenant,
+        throw new DomainError("RESOURCE_LIMIT", "The document limit has been reached", {
+          limit: this.maxDocuments,
         });
       }
       return this.get(principal, result.document.id);
@@ -365,8 +360,7 @@ export class DocumentService {
     },
   ) {
     const result = await this.repository.list({
-      tenantId: principal.tenantId,
-      identityId: principal.identityId,
+      userId: principal.userId,
       ...input,
       query: input.q,
     });
@@ -393,9 +387,8 @@ export class DocumentService {
         }
       : undefined;
     const result = await this.repository.updateTitle({
-      tenantId: principal.tenantId,
       documentId,
-      identityId: principal.identityId,
+      userId: principal.userId,
       title: input.title,
       icon: input.icon,
       tags: input.tags,
@@ -410,12 +403,7 @@ export class DocumentService {
   }
 
   async setFavorite(principal: Principal, documentId: string, favorite: boolean): Promise<void> {
-    const found = await this.repository.setFavorite(
-      principal.tenantId,
-      documentId,
-      principal.identityId,
-      favorite,
-    );
+    const found = await this.repository.setFavorite(documentId, principal.userId, favorite);
     if (!found) throw new DomainError("NOT_FOUND", "Document not found");
   }
 
@@ -436,9 +424,8 @@ export class DocumentService {
         }
       : undefined;
     const result = await this.repository.setLifecycle({
-      tenantId: principal.tenantId,
       documentId,
-      ownerId: principal.identityId,
+      ownerId: principal.userId,
       operation,
       requestId,
       ...(idempotency ? { idempotency } : {}),
@@ -456,32 +443,24 @@ export class DocumentService {
   async get(principal: Principal, documentId: string) {
     const document = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "read",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
-    await this.repository.markRecent(document, principal.identityId);
+    await this.repository.markRecent(document, principal.userId);
     return presentDocument(document);
   }
 
   async getContent(principal: Principal, documentId: string) {
     const document = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "read",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
     const readOnly =
-      (await this.repository.findActiveForAction(
-        documentId,
-        principal.tenantId,
-        principal.identityId,
-        "write",
-      )) === null;
+      (await this.repository.findActiveForAction(documentId, principal.userId, "write")) === null;
     const snapshot = await this.repository.findProjectionContentSnapshot(
-      principal.tenantId,
       documentId,
       document.generationId,
     );
@@ -502,8 +481,7 @@ export class DocumentService {
   async exportJson(principal: Principal, documentId: string, requestId?: string) {
     const document = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "export",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
@@ -526,9 +504,8 @@ export class DocumentService {
       }
       const summary = inspectDocumentContent(validated.data);
       const recorded = await this.repository.recordExport({
-        tenantId: principal.tenantId,
         documentId: document.id,
-        identityId: principal.identityId,
+        userId: principal.userId,
         generationId: document.generationId,
         durableSeq: document.durableSeq,
         schemaVersion: document.schemaVersion,
@@ -668,12 +645,11 @@ export class DocumentService {
         }
       : undefined;
     const document = await this.repository.create(
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       input.title,
       { schemaVersion: this.migration.targetSchemaVersion, extensions: input.extensions },
       requestId,
-      this.maxDocumentsPerTenant,
+      this.maxDocuments,
       { updateHash, updateBytes, content: contentToImport },
       idempotency,
       migrationReport,
@@ -695,8 +671,7 @@ export class DocumentService {
   async createDraftInTx(
     tx: import("../collaboration/owner.js").DocumentWriteTransaction,
     input: {
-      tenantId: string;
-      identityId: string;
+      userId: number;
       title: string;
       workspaceId: string;
       content: DocumentContent;
@@ -714,12 +689,11 @@ export class DocumentService {
     const updateHash = createHash("sha256").update(updateBytes).digest("hex");
     const document = await this.repository.createInTx(
       tx,
-      input.tenantId,
-      input.identityId,
+      input.userId,
       input.title,
       { schemaVersion: this.migration.targetSchemaVersion, extensions: [] },
       undefined,
-      this.maxDocumentsPerTenant,
+      this.maxDocuments,
       { updateHash, updateBytes, content },
       {
         operationId: "documents.draft",
@@ -748,23 +722,21 @@ export class DocumentService {
   async listVersions(principal: Principal, documentId: string) {
     const document = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "read",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
-    return (await this.repository.listVersions(principal.tenantId, documentId)).map(presentVersion);
+    return (await this.repository.listVersions(documentId)).map(presentVersion);
   }
 
   async getVersion(principal: Principal, documentId: string, versionId: string) {
     const document = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "read",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
-    const version = await this.repository.findVersion(principal.tenantId, documentId, versionId);
+    const version = await this.repository.findVersion(documentId, versionId);
     if (!version) throw new DomainError("NOT_FOUND", "Document version not found");
     return presentVersion(version);
   }
@@ -772,12 +744,11 @@ export class DocumentService {
   async getVersionContent(principal: Principal, documentId: string, versionId: string) {
     const document = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "read",
     );
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
-    const version = await this.repository.findVersion(principal.tenantId, documentId, versionId);
+    const version = await this.repository.findVersion(documentId, versionId);
     if (!version) throw new DomainError("NOT_FOUND", "Document version not found");
     const schemaVersion = await this.repository.findGenerationSchemaVersion(
       documentId,
@@ -833,9 +804,8 @@ export class DocumentService {
         }
       : undefined;
     const result = await this.repository.createVersion({
-      tenantId: principal.tenantId,
       documentId,
-      identityId: principal.identityId,
+      userId: principal.userId,
       name: input.name,
       expectedGenerationId: input.expectedGenerationId,
       expectedDurableSeq: input.expectedDurableSeq,
@@ -869,14 +839,13 @@ export class DocumentService {
         }
       : undefined;
     const restoredContent = await this.getVersionContent(principal, documentId, versionId);
-    const version = await this.repository.findVersion(principal.tenantId, documentId, versionId);
+    const version = await this.repository.findVersion(documentId, versionId);
     if (!version) throw new DomainError("NOT_FOUND", "Document or version not found");
     const stateBytes = await this.createVersionStateBytes(documentId, version);
     const result = await this.repository.restoreVersion({
-      tenantId: principal.tenantId,
       documentId,
       versionId,
-      identityId: principal.identityId,
+      userId: principal.userId,
       expectedGenerationId: input.expectedGenerationId,
       expectedDurableSeq: input.expectedDurableSeq,
       requestId,
@@ -913,11 +882,7 @@ export class DocumentService {
   }
 
   async listAcl(principal: Principal, documentId: string) {
-    const entries = await this.repository.listAcl(
-      principal.tenantId,
-      documentId,
-      principal.identityId,
-    );
+    const entries = await this.repository.listAcl(documentId, principal.userId);
     if (!entries) throw new DomainError("NOT_FOUND", "Document not found");
     return entries;
   }
@@ -925,7 +890,7 @@ export class DocumentService {
   async setAcl(
     principal: Principal,
     documentId: string,
-    identityId: string,
+    userId: number,
     actions: readonly PermissionAction[],
     requestId?: string,
     idempotencyKey?: string,
@@ -936,15 +901,14 @@ export class DocumentService {
           operationId: "documents.acl.set",
           key: idempotencyKey,
           requestHash: createHash("sha256")
-            .update(stableJsonStringify({ documentId, identityId, actions, role }))
+            .update(stableJsonStringify({ documentId, userId, actions, role }))
             .digest("hex"),
         }
       : undefined;
     const result = await this.repository.setAcl(
-      principal.tenantId,
       documentId,
-      principal.identityId,
-      identityId,
+      principal.userId,
+      userId,
       actions,
       requestId,
       idempotency,
@@ -953,14 +917,14 @@ export class DocumentService {
     if (result.status === "not-found" || result.status === "not-owner")
       throw new DomainError("NOT_FOUND", "Document not found");
     if (result.status === "updated")
-      this.sessionRevoker.revokeDocumentSessions(documentId, result.generationId, identityId);
-    return { documentId, identityId, actions: result.actions, ...(role ? { role } : {}) };
+      this.sessionRevoker.revokeDocumentSessions(documentId, result.generationId, userId);
+    return { documentId, userId, actions: result.actions, ...(role ? { role } : {}) };
   }
 
   async removeAcl(
     principal: Principal,
     documentId: string,
-    identityId: string,
+    userId: number,
     requestId?: string,
     idempotencyKey?: string,
   ): Promise<void> {
@@ -969,22 +933,21 @@ export class DocumentService {
           operationId: "documents.acl.remove",
           key: idempotencyKey,
           requestHash: createHash("sha256")
-            .update(stableJsonStringify({ documentId, identityId }))
+            .update(stableJsonStringify({ documentId, userId }))
             .digest("hex"),
         }
       : undefined;
     const result = await this.repository.removeAcl(
-      principal.tenantId,
       documentId,
-      principal.identityId,
-      identityId,
+      principal.userId,
+      userId,
       requestId,
       idempotency,
     );
     if (result.status === "not-found" || result.status === "not-owner")
       throw new DomainError("NOT_FOUND", "Document not found");
     if (result.status === "updated")
-      this.sessionRevoker.revokeDocumentSessions(documentId, result.generationId, identityId);
+      this.sessionRevoker.revokeDocumentSessions(documentId, result.generationId, userId);
   }
 
   async repairDuplicateBlockIds(
@@ -992,12 +955,7 @@ export class DocumentService {
     documentId: string,
     apply: boolean,
   ): Promise<DuplicateBlockIdRepairResult> {
-    const source = await this.repository.findActiveForAction(
-      documentId,
-      principal.tenantId,
-      principal.identityId,
-      "write",
-    );
+    const source = await this.repository.findActiveForAction(documentId, principal.userId, "write");
     if (!source) return { status: "conflict" };
 
     const sourceDoc = await this.replayDocumentYDoc(
@@ -1043,9 +1001,8 @@ export class DocumentService {
       const updateBytes = createCollaborationStateFromContent(migrated.content);
       const updateHash = createHash("sha256").update(updateBytes).digest("hex");
       const result = await this.repository.switchActiveGeneration({
-        tenantId: principal.tenantId,
         documentId: source.id,
-        identityId: principal.identityId,
+        userId: principal.userId,
         expectedGenerationId: source.generationId,
         expectedSchemaVersion: source.schemaVersion,
         expectedDurableSeq: source.durableSeq,
@@ -1085,31 +1042,19 @@ export class DocumentService {
       client.extensions.length
     )
       throw new DomainError("VALIDATION_ERROR", "Each extension name may only be declared once");
-    let document = await this.repository.findActiveForAction(
-      documentId,
-      principal.tenantId,
-      principal.identityId,
-      "read",
-    );
+    let document = await this.repository.findActiveForAction(documentId, principal.userId, "read");
     if (!document) throw new DomainError("NOT_FOUND", "Document not found");
     const writableDocument = await this.repository.findActiveForAction(
       documentId,
-      principal.tenantId,
-      principal.identityId,
+      principal.userId,
       "write",
     );
-    // Every document is collaborative. The one-time standard→collaborative
-    // migration lives in src/scripts/migrate-standard-to-collaborative.ts.
+    // Writable documents advance through the current content schema before joining.
     if (writableDocument && document.schemaVersion < this.migration.targetSchemaVersion) {
       document = await this.migrateActiveGeneration(principal, document);
     }
     const canWriteCurrentGeneration =
-      (await this.repository.findActiveForAction(
-        documentId,
-        principal.tenantId,
-        principal.identityId,
-        "write",
-      )) !== null;
+      (await this.repository.findActiveForAction(documentId, principal.userId, "write")) !== null;
     // Viewers can open supported older generations without triggering a schema migration.
     const readableSchemaVersions =
       !canWriteCurrentGeneration &&
@@ -1133,14 +1078,13 @@ export class DocumentService {
 
     const session = createSessionTicket(
       {
-        tenantId: document.tenantId,
         documentId: document.id,
         generationId: document.generationId,
         schemaVersion: document.schemaVersion,
         extensions: document.extensions,
-        subject: principal.identityId,
-        displayName: principal.displayName.trim().slice(0, 80) || principal.identityId.slice(0, 80),
-        presenceColor: collaborationPresenceColor(principal.identityId),
+        subject: principal.userId,
+        displayName: principal.displayName.trim().slice(0, 80) || String(principal.userId),
+        presenceColor: collaborationPresenceColor(principal.userId),
         readOnly: !writable,
       },
       this.collaboration.tokenSecret,
@@ -1193,9 +1137,8 @@ export class DocumentService {
       const updateBytes = createCollaborationStateFromContent(migrated.content);
       const updateHash = createHash("sha256").update(updateBytes).digest("hex");
       const result = await this.repository.switchActiveGeneration({
-        tenantId: principal.tenantId,
         documentId: source.id,
-        identityId: principal.identityId,
+        userId: principal.userId,
         expectedGenerationId: source.generationId,
         expectedSchemaVersion: source.schemaVersion,
         expectedDurableSeq: source.durableSeq,

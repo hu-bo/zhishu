@@ -36,17 +36,11 @@ export class AuthorizationService {
     ownerOnly = false,
   ) {
     const [space] = await db
-      .select({ ownerIdentityId: workspaces.ownerIdentityId })
+      .select({ ownerUserId: workspaces.ownerUserId })
       .from(workspaces)
-      .where(
-        and(
-          eq(workspaces.tenantId, principal.tenantId),
-          eq(workspaces.id, workspaceId),
-          spaceActionSql(principal, "manage"),
-        ),
-      )
+      .where(and(eq(workspaces.id, workspaceId), spaceActionSql(principal, "manage")))
       .limit(1);
-    if (!space || (ownerOnly && space.ownerIdentityId !== principal.identityId))
+    if (!space || (ownerOnly && space.ownerUserId !== principal.userId))
       throw new DomainError(
         "NOT_FOUND",
         ownerOnly ? "仅空间所有者可配置角色权限" : "空间不存在或无管理权限",
@@ -55,14 +49,14 @@ export class AuthorizationService {
 
   async list(principal: Principal, workspaceId: string) {
     await this.requireManager(this.db, principal, workspaceId);
-    const overrides = await loadPolicyOverrides(this.db, principal.tenantId, workspaceId);
+    const overrides = await loadPolicyOverrides(this.db, workspaceId);
     const [space] = await this.db
-      .select({ ownerIdentityId: workspaces.ownerIdentityId })
+      .select({ ownerUserId: workspaces.ownerUserId })
       .from(workspaces)
-      .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)))
+      .where(and(eq(workspaces.id, workspaceId)))
       .limit(1);
     return {
-      canConfigure: space?.ownerIdentityId === principal.identityId,
+      canConfigure: space?.ownerUserId === principal.userId,
       actions: resourceTypes.map((resourceType) => ({
         resourceType,
         items: actionsForResource[resourceType].map((action) => ({
@@ -93,33 +87,27 @@ export class AuthorizationService {
     if (actions.length && !actions.includes("read"))
       throw new DomainError("VALIDATION_ERROR", "授予操作权限时必须保留查看权限");
     await this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       await this.requireManager(tx, principal, workspaceId, true);
       await tx
         .insert(rolePermissions)
         .values({
-          tenantId: principal.tenantId,
           workspaceId,
           resourceType: kind,
           role,
           actions: [...new Set(actions)].sort(),
-          createdBy: principal.identityId,
-          updatedBy: principal.identityId,
+          createdBy: principal.userId,
+          updatedBy: principal.userId,
         })
         .onConflictDoUpdate({
-          target: [
-            rolePermissions.tenantId,
-            rolePermissions.workspaceId,
-            rolePermissions.resourceType,
-            rolePermissions.role,
-          ],
+          target: [rolePermissions.workspaceId, rolePermissions.resourceType, rolePermissions.role],
           set: {
             actions: [...new Set(actions)].sort(),
-            updatedBy: principal.identityId,
+            updatedBy: principal.userId,
             updatedAt: new Date(),
           },
         });
-      await requireWorkspaceDocumentManagers(tx, principal.tenantId, workspaceId);
+      await requireWorkspaceDocumentManagers(tx, workspaceId);
     });
     // Persisted policy is immediately authoritative; revoke existing room sessions as well.
     const sessions = await this.db
@@ -132,9 +120,7 @@ export class AuthorizationService {
           eq(documentGenerations.status, "active"),
         ),
       )
-      .where(
-        and(eq(documents.tenantId, principal.tenantId), eq(documents.workspaceId, workspaceId)),
-      );
+      .where(and(eq(documents.workspaceId, workspaceId)));
     for (const s of sessions) this.revoker.revokeDocumentSessions(s.id, s.generationId);
   }
 }

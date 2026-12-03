@@ -70,10 +70,9 @@ export async function authorizationModule(
                 z
                   .object({
                     id: z.number(),
-                    tenantId: z.string(),
                     workspaceId: z.string(),
                     documentId: z.string().nullable(),
-                    actorId: z.string().nullable(),
+                    actorId: z.number().int().positive().max(2147483647).nullable(),
                     operation: z.string(),
                     before: z.record(z.unknown()).nullable(),
                     after: z.record(z.unknown()).nullable(),
@@ -109,8 +108,11 @@ export async function authorizationModule(
         ...common,
         operationId: "transferWorkspaceOwnership",
         params,
-        body: z.object({ identityId: z.string().trim().min(1).max(256), revision }).strict(),
-        response: { ...mutationResponse, 200: z.object({ ownerIdentityId: z.string() }).strict() },
+        body: z.object({ userId: z.number().int().positive().max(2147483647), revision }).strict(),
+        response: {
+          ...mutationResponse,
+          200: z.object({ ownerUserId: z.number().int().positive().max(2147483647) }).strict(),
+        },
       },
     },
     (r) => governance.transfer(r.principal!, r.params.workspaceId, r.body),
@@ -146,7 +148,7 @@ export async function authorizationModule(
                   .object({
                     role: z.string(),
                     sourceShareId: z.string().nullable(),
-                    createdBy: z.string(),
+                    createdBy: z.number().int().positive().max(2147483647),
                     kind: z.enum(["invite", "access"]).nullable(),
                     active: z.boolean(),
                   })

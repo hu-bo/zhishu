@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useKnowledgeWorkspace } from './workspace-context';
 
-export type MemberChoice = { identityId: string; displayName: string; email?: string };
+export type MemberChoice = { userId: number; displayName: string; email?: string };
 export function MemberPicker({
   value,
   onChange,
@@ -52,9 +52,7 @@ export function MemberPicker({
         <div className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2">
           <div className="min-w-0">
             <p className="truncate text-sm">{value.displayName}</p>
-            <p className="truncate text-xs text-muted-foreground">
-              {value.email || value.identityId}
-            </p>
+            <p className="truncate text-xs text-muted-foreground">{value.email || value.userId}</p>
           </div>
           <Button
             type="button"
@@ -137,7 +135,7 @@ export function MemberPicker({
                   <ul role="listbox" id={`${id}-list`} aria-label={label}>
                     {items.map((member, index) => (
                       <li
-                        key={member.identityId}
+                        key={member.userId}
                         id={`${id}-${index}`}
                         role="option"
                         aria-selected={index === active}

@@ -1,5 +1,7 @@
 # app-server 设计规划
 
+2026-12-03 当前实现采用单公司模型（33 表 / 315 字段），不再保存或传递 `tenant_id`。`identity_profiles.id` 是本地自增用户主键，`identity_id` 唯一保存 Casdoor 标识；业务关联和 API 使用数字 `userId`。空库通过服务端 `db:push` 建表并安装授权触发器，本轮不更新 migration。旧 `projection:backfill` 和 standard 文档迁移脚本已删除。本文早期阶段的租户、旧投影及迁移部署描述以[当前运行手册](../../apps/app-server/README.md)为准。
+
 > 2026-12-02 最新实施：按[精简方案](database-simplification-proposal.md)的最终选择，数据库收敛为 33 张表、345 个字段。正文在 `document_generations.content` 同步提交，检查点并入 generations/versions，投影 outbox 与 Worker 已删除；个人空间所有者从创建者派生，附件仅保留 `actual_size` 和 `completed_at`。下文旧阶段盘点保留历史背景；部署顺序与验证限制以精简方案和运行手册为准。
 
 现行运行、部署和排错步骤见 [服务端运行手册](../../apps/app-server/README.md)，实际路由见 [OpenAPI](../../apps/app-server/openapi.json)。`ai-systems.ts` 装配统一助手、索引 Worker 和公开问答站点。下文旧 AI 双流程、早期接口和 checkpoint 表记录供追溯迁移，现行流程见 [统一助手](ai-assistant-and-public-qa.md#当前入口)。实际授权见 [授权规则](../authorization.md)。

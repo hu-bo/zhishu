@@ -2116,16 +2116,16 @@ export function usePermanentlyDeleteDocument<TData = Awaited<ReturnType<typeof p
 
 
 export const getSetDocumentAclUrl = (documentId: string,
-    identityId: string,) => {
+    userId: number,) => {
 
 
 
 
-  return `/api/documents/${documentId}/acl/${identityId}`
+  return `/api/documents/${documentId}/acl/${userId}`
 }
 
 export const setDocumentAcl = async (documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody: SetDocumentAclBody, options?: Parameters<typeof apiFetch>[1]): Promise<SetDocumentAcl200> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
@@ -2142,7 +2142,7 @@ export const setDocumentAcl = async (documentId: string,
     }
     return headers;
   };
-return apiFetch<SetDocumentAcl200>(getSetDocumentAclUrl(documentId,identityId),
+return apiFetch<SetDocumentAcl200>(getSetDocumentAclUrl(documentId,userId),
   {
     ...options,
     method: 'PUT',
@@ -2156,32 +2156,32 @@ return apiFetch<SetDocumentAcl200>(getSetDocumentAclUrl(documentId,identityId),
 
 
 export const getSetDocumentAclQueryKey = (documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody?: BodyType<SetDocumentAclBody>,) => {
     return [
-    'PUT', `/api/documents/${documentId}/acl/${identityId}`, setDocumentAclBody
+    'PUT', `/api/documents/${documentId}/acl/${userId}`, setDocumentAclBody
     ] as const;
     }
 
 
 export const getSetDocumentAclQueryOptions = <TData = Awaited<ReturnType<typeof setDocumentAcl>>, TError = ErrorType<ErrorResponse>>(documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody: BodyType<SetDocumentAclBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getSetDocumentAclQueryKey(documentId,identityId,setDocumentAclBody);
+  const queryKey =  queryOptions?.queryKey ?? getSetDocumentAclQueryKey(documentId,userId,setDocumentAclBody);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof setDocumentAcl>>> = ({ signal }) => setDocumentAcl(documentId,identityId,setDocumentAclBody, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof setDocumentAcl>>> = ({ signal }) => setDocumentAcl(documentId,userId,setDocumentAclBody, { signal, ...requestOptions });
 
 
 
 
 
-   return  { queryKey, queryFn, enabled: documentId !== null && documentId !== undefined && identityId !== null && identityId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+   return  { queryKey, queryFn, enabled: documentId !== null && documentId !== undefined && userId !== null && userId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
 }
 
 export type SetDocumentAclQueryResult = NonNullable<Awaited<ReturnType<typeof setDocumentAcl>>>
@@ -2190,7 +2190,7 @@ export type SetDocumentAclQueryError = ErrorType<ErrorResponse>
 
 export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody: BodyType<SetDocumentAclBody>, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof setDocumentAcl>>,
@@ -2202,7 +2202,7 @@ export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentA
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody: BodyType<SetDocumentAclBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof setDocumentAcl>>,
@@ -2214,19 +2214,19 @@ export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentA
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody: BodyType<SetDocumentAclBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 
 export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string,
+    userId: number,
     setDocumentAclBody: BodyType<SetDocumentAclBody>, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof setDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getSetDocumentAclQueryOptions(documentId,identityId,setDocumentAclBody,options)
+  const queryOptions = getSetDocumentAclQueryOptions(documentId,userId,setDocumentAclBody,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
@@ -2239,18 +2239,18 @@ export function useSetDocumentAcl<TData = Awaited<ReturnType<typeof setDocumentA
 
 
 export const getRemoveDocumentAclUrl = (documentId: string,
-    identityId: string,) => {
+    userId: number,) => {
 
 
 
 
-  return `/api/documents/${documentId}/acl/${identityId}`
+  return `/api/documents/${documentId}/acl/${userId}`
 }
 
 export const removeDocumentAcl = async (documentId: string,
-    identityId: string, options?: Parameters<typeof apiFetch>[1]): Promise<RemoveDocumentAcl204> => {
+    userId: number, options?: Parameters<typeof apiFetch>[1]): Promise<RemoveDocumentAcl204> => {
 
-  return apiFetch<RemoveDocumentAcl204>(getRemoveDocumentAclUrl(documentId,identityId),
+  return apiFetch<RemoveDocumentAcl204>(getRemoveDocumentAclUrl(documentId,userId),
   {
     ...options,
     method: 'DELETE'
@@ -2264,30 +2264,30 @@ export const removeDocumentAcl = async (documentId: string,
 
 
 export const getRemoveDocumentAclQueryKey = (documentId: string,
-    identityId: string,) => {
+    userId: number,) => {
     return [
-    'DELETE', `/api/documents/${documentId}/acl/${identityId}`
+    'DELETE', `/api/documents/${documentId}/acl/${userId}`
     ] as const;
     }
 
 
 export const getRemoveDocumentAclQueryOptions = <TData = Awaited<ReturnType<typeof removeDocumentAcl>>, TError = ErrorType<ErrorResponse>>(documentId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getRemoveDocumentAclQueryKey(documentId,identityId);
+  const queryKey =  queryOptions?.queryKey ?? getRemoveDocumentAclQueryKey(documentId,userId);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof removeDocumentAcl>>> = ({ signal }) => removeDocumentAcl(documentId,identityId, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof removeDocumentAcl>>> = ({ signal }) => removeDocumentAcl(documentId,userId, { signal, ...requestOptions });
 
 
 
 
 
-   return  { queryKey, queryFn, enabled: documentId !== null && documentId !== undefined && identityId !== null && identityId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+   return  { queryKey, queryFn, enabled: documentId !== null && documentId !== undefined && userId !== null && userId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
 }
 
 export type RemoveDocumentAclQueryResult = NonNullable<Awaited<ReturnType<typeof removeDocumentAcl>>>
@@ -2296,7 +2296,7 @@ export type RemoveDocumentAclQueryError = ErrorType<ErrorResponse>
 
 export function useRemoveDocumentAcl<TData = Awaited<ReturnType<typeof removeDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>> & Pick<
+    userId: number, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof removeDocumentAcl>>,
           TError,
@@ -2307,7 +2307,7 @@ export function useRemoveDocumentAcl<TData = Awaited<ReturnType<typeof removeDoc
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useRemoveDocumentAcl<TData = Awaited<ReturnType<typeof removeDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>> & Pick<
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof removeDocumentAcl>>,
           TError,
@@ -2318,17 +2318,17 @@ export function useRemoveDocumentAcl<TData = Awaited<ReturnType<typeof removeDoc
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useRemoveDocumentAcl<TData = Awaited<ReturnType<typeof removeDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 
 export function useRemoveDocumentAcl<TData = Awaited<ReturnType<typeof removeDocumentAcl>>, TError = ErrorType<ErrorResponse>>(
  documentId: string,
-    identityId: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+    userId: number, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof removeDocumentAcl>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getRemoveDocumentAclQueryOptions(documentId,identityId,options)
+  const queryOptions = getRemoveDocumentAclQueryOptions(documentId,userId,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

@@ -1,6 +1,6 @@
 import type { DocumentContent } from "./schema.js";
 
-export type DocumentMentionReference = { identityId: string; blockId: string };
+export type DocumentMentionReference = { userId: number; blockId: string };
 /** One occurrence per member and containing text block; labels never act as identities. */
 export function collectDocumentMentions(content: DocumentContent): DocumentMentionReference[] {
   const found = new Map<string, DocumentMentionReference>();
@@ -10,13 +10,13 @@ export function collectDocumentMentions(content: DocumentContent): DocumentMenti
     if (!entry.node || typeof entry.node !== "object" || Array.isArray(entry.node)) continue;
     const node = entry.node as {
       type?: string;
-      attrs?: { identityId?: string; blockId?: string };
+      attrs?: { userId?: number; blockId?: string };
       content?: unknown[];
     };
     const blockId = node.attrs?.blockId ?? entry.blockId;
-    if (node.type === "mention" && blockId && node.attrs?.identityId) {
-      const reference = { identityId: node.attrs.identityId, blockId };
-      found.set(JSON.stringify([blockId, reference.identityId]), reference);
+    if (node.type === "mention" && blockId && node.attrs?.userId) {
+      const reference = { userId: node.attrs.userId, blockId };
+      found.set(JSON.stringify([blockId, reference.userId]), reference);
     }
     for (const child of node.content ?? []) pending.push({ node: child, blockId });
   }

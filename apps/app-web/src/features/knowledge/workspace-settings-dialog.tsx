@@ -97,7 +97,7 @@ export function WorkspaceSettingsDialog({
   const [pendingMembers, setPendingMembers] = useState<MemberChoice[]>([]);
   const [addRole, setAddRole] = useState<WorkspaceMemberRole>('viewer');
   const [adding, setAdding] = useState(false);
-  const [savingRoleId, setSavingRoleId] = useState<string | null>(null);
+  const [savingRoleId, setSavingRoleId] = useState<number | null>(null);
   const [pendingRemove, setPendingRemove] = useState<ListWorkspaceMembers200Item | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,7 +138,7 @@ export function WorkspaceSettingsDialog({
     try {
       // setWorkspaceMember 是幂等 upsert；部分失败时保留已选标签，可直接重试。
       for (const member of pendingMembers) {
-        await setWorkspaceMember(workspace.id, member.identityId, {
+        await setWorkspaceMember(workspace.id, member.userId, {
           displayName: member.displayName,
           role: addRole,
         });
@@ -153,10 +153,10 @@ export function WorkspaceSettingsDialog({
   };
   const changeRole = async (member: ListWorkspaceMembers200Item, role: WorkspaceMemberRole) => {
     if (savingRoleId || role === member.role) return;
-    setSavingRoleId(member.identityId);
+    setSavingRoleId(member.userId);
     setError(null);
     try {
-      await setWorkspaceMember(workspace.id, member.identityId, {
+      await setWorkspaceMember(workspace.id, member.userId, {
         displayName: member.displayName,
         role,
       });
@@ -268,7 +268,7 @@ export function WorkspaceSettingsDialog({
               <MemberMultiSelect
                 value={pendingMembers}
                 onChange={setPendingMembers}
-                excludeIds={(members.data ?? []).map((member) => member.identityId)}
+                excludeIds={(members.data ?? []).map((member) => member.userId)}
                 disabled={adding}
               />
             </div>
@@ -304,7 +304,7 @@ export function WorkspaceSettingsDialog({
         ) : (
           <ul className="max-h-72 divide-y divide-border/60 overflow-y-auto" aria-label="空间成员">
             {members.data.map((member) => (
-              <li key={member.identityId} className="flex items-center gap-3 py-3">
+              <li key={member.userId} className="flex items-center gap-3 py-3">
                 <span
                   aria-hidden="true"
                   className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-primary"
@@ -315,9 +315,9 @@ export function WorkspaceSettingsDialog({
                   <p className="truncate text-sm font-medium">{member.displayName}</p>
                   <p
                     className="truncate text-xs text-muted-foreground"
-                    title={member.email || member.identityId}
+                    title={member.email || String(member.userId)}
                   >
-                    {member.email || member.identityId}
+                    {member.email || String(member.userId)}
                   </p>
                 </div>
                 {canEditMember(member) ? (
@@ -326,7 +326,7 @@ export function WorkspaceSettingsDialog({
                     value={toWorkspaceMemberRole(member.role) ?? 'viewer'}
                     onChange={(role) => void changeRole(member, role)}
                     canAssignAdmin={workspace.role === 'owner'}
-                    disabled={savingRoleId === member.identityId}
+                    disabled={savingRoleId === member.userId}
                     className="h-8 text-xs"
                   />
                 ) : (
@@ -439,7 +439,7 @@ export function WorkspaceSettingsDialog({
         destructive
         onConfirm={async () => {
           if (!pendingRemove) return;
-          await removeWorkspaceMember(workspace.id, pendingRemove.identityId);
+          await removeWorkspaceMember(workspace.id, pendingRemove.userId);
           await refresh();
         }}
       />

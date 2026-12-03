@@ -3,18 +3,11 @@ import type { Database } from "../../../database/index.js";
 import { rolePermissions } from "../../../database/schema/index.js";
 import { roleActionSql, type PermissionAction } from "./policy.js";
 
-export function subjectActiveSql(principal: {
-  tenantId: string | SQLWrapper;
-  identityId: string | SQLWrapper;
-}) {
-  return sql<boolean>`not exists (select 1 from identity_profiles disabled_subject where disabled_subject.tenant_id=${principal.tenantId} and disabled_subject.identity_id=${principal.identityId} and disabled_subject.active=false)`;
+export function subjectActiveSql(principal: { userId: number | SQLWrapper }) {
+  return sql<boolean>`exists (select 1 from identity_profiles subject where subject.id=${principal.userId} and subject.active=true)`;
 }
 
-export function loadPolicyOverrides(
-  db: Pick<Database, "select">,
-  tenantId: string,
-  workspaceId: string,
-) {
+export function loadPolicyOverrides(db: Pick<Database, "select">, workspaceId: string) {
   return db
     .select({
       resourceType: rolePermissions.resourceType,
@@ -22,46 +15,42 @@ export function loadPolicyOverrides(
       actions: rolePermissions.actions,
     })
     .from(rolePermissions)
-    .where(
-      and(eq(rolePermissions.tenantId, tenantId), eq(rolePermissions.workspaceId, workspaceId)),
-    );
+    .where(and(eq(rolePermissions.workspaceId, workspaceId)));
 }
 
 export function spaceActionSql(
-  principal: { tenantId: string; identityId: string | SQLWrapper },
+  principal: { userId: number | SQLWrapper },
   action: PermissionAction,
-  w: Record<"id" | "tenantId" | "kind" | "personalOwnerId" | "ownerIdentityId", SQLWrapper> = {
+  w: Record<"id" | "kind" | "personalOwnerId" | "ownerUserId", SQLWrapper> = {
     id: sql`workspaces.id`,
-    tenantId: sql`workspaces.tenant_id`,
     kind: sql`workspaces.kind`,
     personalOwnerId: sql`case when workspaces.kind = 'personal' then workspaces.created_by else null end`,
-    ownerIdentityId: sql`workspaces.owner_identity_id`,
+    ownerUserId: sql`workspaces.owner_user_id`,
   },
 ) {
-  const role = sql`case when (${w.kind} = 'personal' and ${w.personalOwnerId} = ${principal.identityId}) or (${w.kind} <> 'personal' and ${w.ownerIdentityId} = ${principal.identityId}) then 'owner' else (select a.role from resource_acl a where a.tenant_id = ${w.tenantId} and a.workspace_id = ${w.id} and a.identity_id = ${principal.identityId} and ${w.kind} <> 'personal') end`;
-  return sql<boolean>`(${w.tenantId} = ${principal.tenantId} and ${subjectActiveSql(principal)} and ${roleActionSql(w.tenantId, w.id, "space", role, action)})`;
+  const role = sql`case when (${w.kind} = 'personal' and ${w.personalOwnerId} = ${principal.userId}) or (${w.kind} <> 'personal' and ${w.ownerUserId} = ${principal.userId}) then 'owner' else (select a.role from resource_acl a where a.workspace_id = ${w.id} and a.user_id = ${principal.userId} and ${w.kind} <> 'personal') end`;
+  return sql<boolean>`(${subjectActiveSql(principal)} and ${roleActionSql(w.id, "space", role, action)})`;
 }
 
-type CatalogColumns = Record<"id" | "tenantId" | "workspaceId", SQLWrapper>;
+type CatalogColumns = Record<"id" | "workspaceId", SQLWrapper>;
 export function catalogActionSql(
-  principal: { tenantId: string; identityId: string | SQLWrapper },
+  principal: { userId: number | SQLWrapper },
   action: PermissionAction,
   c: CatalogColumns = {
     id: sql`catalogs.id`,
-    tenantId: sql`catalogs.tenant_id`,
     workspaceId: sql`catalogs.workspace_id`,
   },
 ) {
-  const allowed = roleActionSql(c.tenantId, c.workspaceId, "catalog", sql`granted.role`, action);
-  return sql<boolean>`(${c.tenantId} = ${principal.tenantId} and ${subjectActiveSql(principal)} and exists (select 1 from (
+  const allowed = roleActionSql(c.workspaceId, "catalog", sql`granted.role`, action);
+  return sql<boolean>`(${subjectActiveSql(principal)} and exists (select 1 from (
     with recursive parents as (
-      select p.id, p.parent_id, p.access_mode, 0 as depth from catalogs p where p.tenant_id = ${c.tenantId} and p.id = ${c.id}
+      select p.id, p.parent_id, p.access_mode, 0 as depth from catalogs p where p.id = ${c.id}
       union all select p.id, p.parent_id, p.access_mode, a.depth + 1 from catalogs p join parents a on a.parent_id = p.id
-        where p.tenant_id = ${c.tenantId} and a.access_mode = 'inherit' and a.depth < 17
+        where a.access_mode = 'inherit' and a.depth < 17
     )
-    select a.role from resource_acl a join parents p on p.id = a.catalog_id where a.tenant_id = ${c.tenantId} and a.identity_id = ${principal.identityId}
-    union select case when (w.kind = 'personal' and w.created_by = ${principal.identityId}) or (w.kind <> 'personal' and w.owner_identity_id = ${principal.identityId}) then 'owner' else a.role end
-      from workspaces w left join resource_acl a on a.tenant_id = w.tenant_id and a.workspace_id = w.id and a.identity_id = ${principal.identityId} and w.kind <> 'personal'
-      where w.tenant_id = ${c.tenantId} and w.id = ${c.workspaceId} and not exists (select 1 from parents where access_mode = 'restricted')
+    select a.role from resource_acl a join parents p on p.id = a.catalog_id where a.user_id = ${principal.userId}
+    union select case when (w.kind = 'personal' and w.created_by = ${principal.userId}) or (w.kind <> 'personal' and w.owner_user_id = ${principal.userId}) then 'owner' else a.role end
+      from workspaces w left join resource_acl a on a.workspace_id = w.id and a.user_id = ${principal.userId} and w.kind <> 'personal'
+      where w.id = ${c.workspaceId} and not exists (select 1 from parents where access_mode = 'restricted')
   ) granted where ${allowed}))`;
 }

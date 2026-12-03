@@ -457,12 +457,7 @@ export function createCollaborationServer(
       }
       let active;
       try {
-        active = await repository.findActiveForAction(
-          key.documentId,
-          session.tenantId,
-          session.subject,
-          "read",
-        );
+        active = await repository.findActiveForAction(key.documentId, session.subject, "read");
       } catch (error) {
         logStorageFailure(
           "collaboration-auth-check-failed",
@@ -475,7 +470,6 @@ export function createCollaborationServer(
       if (
         !active ||
         active.generationId !== key.generationId ||
-        active.tenantId !== session.tenantId ||
         active.schemaVersion !== session.schemaVersion ||
         !sameExtensions(active.extensions, session.extensions)
       ) {
@@ -506,7 +500,6 @@ export function createCollaborationServer(
         session.documentId !== key.documentId ||
         session.generationId !== key.generationId ||
         !currentSession ||
-        session.tenantId !== currentSession.tenantId ||
         session.subject !== currentSession.subject
       ) {
         throw closeError("invalid-collaboration-session");
@@ -515,7 +508,6 @@ export function createCollaborationServer(
       try {
         active = await repository.findActiveForAction(
           key.documentId,
-          session.tenantId,
           session.subject,
           session.readOnly ? "read" : "write",
         );
@@ -531,7 +523,6 @@ export function createCollaborationServer(
       if (
         !active ||
         active.generationId !== key.generationId ||
-        active.tenantId !== session.tenantId ||
         active.schemaVersion !== session.schemaVersion ||
         !sameExtensions(active.extensions, session.extensions)
       ) {
@@ -554,12 +545,7 @@ export function createCollaborationServer(
       }
       let active;
       try {
-        active = await repository.findActiveForAction(
-          key.documentId,
-          session.tenantId,
-          session.subject,
-          "read",
-        );
+        active = await repository.findActiveForAction(key.documentId, session.subject, "read");
       } catch (error) {
         logStorageFailure(
           "collaboration-load-check-failed",
@@ -572,7 +558,6 @@ export function createCollaborationServer(
       if (
         !active ||
         active.generationId !== key.generationId ||
-        active.tenantId !== session.tenantId ||
         active.schemaVersion !== session.schemaVersion ||
         !sameExtensions(active.extensions, session.extensions)
       ) {
@@ -622,7 +607,6 @@ export function createCollaborationServer(
       try {
         active = await repository.findActiveForAction(
           key.documentId,
-          session.tenantId,
           session.subject,
           connection.readOnly ? "read" : "write",
         );
@@ -638,7 +622,6 @@ export function createCollaborationServer(
       if (
         !active ||
         active.generationId !== key.generationId ||
-        active.tenantId !== session.tenantId ||
         active.schemaVersion !== session.schemaVersion ||
         !sameExtensions(active.extensions, session.extensions)
       ) {
@@ -677,7 +660,6 @@ export function createCollaborationServer(
           const receipt = await repository.persistUpdate({
             documentId: key.documentId,
             generationId: key.generationId,
-            tenantId: session.tenantId,
             subjectId: session.subject,
             updateHash: persistedUpdateHash,
             sourceUpdateHash,
@@ -769,14 +751,12 @@ export function createCollaborationServer(
           }
           const active = await repository.findActiveForAction(
             key.documentId,
-            session.tenantId,
             session.subject,
             "write",
           );
           if (
             !active ||
             active.generationId !== key.generationId ||
-            active.tenantId !== session.tenantId ||
             active.schemaVersion !== session.schemaVersion ||
             !sameExtensions(active.extensions, session.extensions)
           ) {
@@ -928,7 +908,6 @@ export function createCollaborationServer(
             const persisted = await repository.persistUpdate({
               documentId: key.documentId,
               generationId: key.generationId,
-              tenantId: session.tenantId,
               subjectId: session.subject,
               updateHash: hash,
               updateBytes,
@@ -1024,14 +1003,12 @@ export function createCollaborationServer(
         }
         const current = await repository.findActiveForAction(
           key.documentId,
-          session.tenantId,
           session.subject,
           "write",
         );
         if (
           !current ||
           current.generationId !== key.generationId ||
-          current.tenantId !== session.tenantId ||
           current.schemaVersion !== session.schemaVersion ||
           !sameExtensions(current.extensions, session.extensions)
         ) {
@@ -1149,21 +1126,15 @@ export function createCollaborationServer(
 
   const openOwnedDocument = async (principal: Principal, documentId: string) => {
     if (!ownerLeaseClient) throw new DomainError("SERVICE_UNAVAILABLE", "协同服务尚未就绪");
-    const active = await repository.findActiveForAction(
-      documentId,
-      principal.tenantId,
-      principal.identityId,
-      "read",
-    );
+    const active = await repository.findActiveForAction(documentId, principal.userId, "read");
     if (!active) throw new DomainError("NOT_FOUND", "文档不存在或无权访问");
     const { claims } = createSessionTicket(
       {
-        tenantId: principal.tenantId,
         documentId,
         generationId: active.generationId,
         schemaVersion: active.schemaVersion,
         extensions: active.extensions,
-        subject: principal.identityId,
+        subject: principal.userId,
         displayName: principal.displayName.slice(0, 80) || "成员",
         presenceColor: "#6366f1",
         readOnly: true,
@@ -1190,8 +1161,7 @@ export function createCollaborationServer(
             async () => {
               const active = await repository.findActiveForAction(
                 documentId,
-                principal.tenantId,
-                principal.identityId,
+                principal.userId,
                 "read",
               );
               if (!active || active.generationId !== loaded.active.generationId)
@@ -1288,8 +1258,7 @@ export function createCollaborationServer(
           const persisted = await repository.persistUpdate({
             documentId: batch.documentId,
             generationId: batch.generationId,
-            tenantId: principal.tenantId,
-            subjectId: principal.identityId,
+            subjectId: principal.userId,
             updateHash: updateHash(updateBytes),
             sourceUpdateHash: receiptKey,
             updateBytes,
@@ -1345,16 +1314,16 @@ export function createCollaborationServer(
         await releaseOwnerLock();
       }
     },
-    revokeDocumentSessions(documentId: string, generationId: string, identityId?: string): void {
+    revokeDocumentSessions(documentId: string, generationId: string, userId?: number): void {
       const name = documentNameFor(documentId, generationId);
-      if (!identityId) {
+      if (!userId) {
         server.hocuspocus.closeConnections(name);
         return;
       }
       const document = server.hocuspocus.documents.get(name);
       for (const connection of document?.getConnections() ?? []) {
         const context: CollaborationContext = connection.context;
-        if (context.collaborationSession?.subject === identityId) connection.close();
+        if (context.collaborationSession?.subject === userId) connection.close();
       }
     },
     address: () => server.address,

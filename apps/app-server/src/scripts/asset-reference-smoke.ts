@@ -1,3 +1,4 @@
+import { rememberIdentities } from "../modules/identity/identity-directory.js";
 import "../environment.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -29,21 +30,24 @@ const app = await buildApp(
   loadConfig({ ...process.env, NODE_ENV: "test", AUTH_MODE: "mock", LOG_LEVEL: "silent" }),
 );
 const repository = new DocumentRepository(app.db);
-const principal = {
-  identityId: "asset-reference-smoke",
-  tenantId: "asset-reference-smoke",
-};
+const [principal] = await rememberIdentities(app.db, [
+  {
+    identityId: `asset-smoke/${randomUUID()}`,
+    username: "asset-smoke",
+    displayName: "Asset smoke",
+    email: "",
+    active: true,
+    globalRoles: [],
+  },
+]);
+assert.ok(principal);
 const token = randomUUID();
 let documentId: string | undefined;
 let assetId: string | undefined;
 
 try {
   await app.ready();
-  const document = await repository.create(
-    principal.tenantId,
-    principal.identityId,
-    "Asset ref smoke",
-  );
+  const document = await repository.create(principal.userId, "Asset ref smoke");
   documentId = document.id;
   assetId = `asset_${token}`;
   const now = new Date();
@@ -66,7 +70,6 @@ try {
   versionDoc.destroy();
   await app.db.insert(assets).values({
     id: assetId,
-    tenantId: principal.tenantId,
     documentId,
     objectKey: `smoke/${token}`,
     fileName: "smoke.png",
@@ -75,7 +78,7 @@ try {
     actualSize: 16,
     sha256: "a".repeat(64),
     status: "ready",
-    createdBy: principal.identityId,
+    createdBy: principal.userId,
     uploadExpiresAt: new Date(now.getTime() + 60_000),
 
     completedAt: now,
@@ -84,8 +87,7 @@ try {
   const first = await repository.persistUpdate({
     documentId,
     generationId: document.generationId,
-    tenantId: principal.tenantId,
-    subjectId: principal.identityId,
+    subjectId: principal.userId,
     updateHash: `asset-reference-${token}-1`,
     updateBytes: new Uint8Array([1]),
     contentChanged: true,
@@ -95,9 +97,8 @@ try {
   assert.equal(first.durableSeq, 1);
 
   const namedVersion = await repository.createVersion({
-    tenantId: principal.tenantId,
     documentId,
-    identityId: principal.identityId,
+    userId: principal.userId,
     name: `Asset reference ${token}`,
     expectedGenerationId: document.generationId,
     expectedDurableSeq: first.durableSeq,
@@ -108,8 +109,7 @@ try {
   const second = await repository.persistUpdate({
     documentId,
     generationId: document.generationId,
-    tenantId: principal.tenantId,
-    subjectId: principal.identityId,
+    subjectId: principal.userId,
     updateHash: `asset-reference-${token}-2`,
     updateBytes: new Uint8Array([2]),
     contentChanged: true,
@@ -130,10 +130,9 @@ try {
   assert.equal(historicalReference.length, 1, "A saved version must retain its asset reference");
 
   const restored = await repository.restoreVersion({
-    tenantId: principal.tenantId,
     documentId,
     versionId: namedVersion.version.id,
-    identityId: principal.identityId,
+    userId: principal.userId,
     expectedGenerationId: document.generationId,
     expectedDurableSeq: second.durableSeq,
     content: imageContent,
@@ -162,8 +161,7 @@ try {
     repository.persistUpdate({
       documentId,
       generationId: newGenerationId,
-      tenantId: principal.tenantId,
-      subjectId: principal.identityId,
+      subjectId: principal.userId,
       updateHash: `asset-reference-${token}-invalid`,
       updateBytes: new Uint8Array([3]),
       contentChanged: true,
@@ -204,8 +202,7 @@ try {
   await repository.persistUpdate({
     documentId,
     generationId: newGenerationId,
-    tenantId: principal.tenantId,
-    subjectId: principal.identityId,
+    subjectId: principal.userId,
     updateHash: `asset-reference-${token}-3`,
     updateBytes: new Uint8Array([4]),
     contentChanged: true,

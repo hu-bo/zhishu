@@ -71,7 +71,7 @@ try {
   const source = created.json() as {
     id: string;
     generationId: string;
-    tenantId: string;
+
     durableSeq: number;
   };
   sourceId = source.id;
@@ -109,8 +109,7 @@ try {
   const sourceReceipt = await repository.persistUpdate({
     documentId: source.id,
     generationId: source.generationId,
-    tenantId: source.tenantId,
-    subjectId: "mock-user-001",
+    subjectId: login.json<{ user: { userId: number } }>().user.userId,
     updateHash: sourceHash,
     updateBytes: sourceUpdate,
     contentChanged: true,

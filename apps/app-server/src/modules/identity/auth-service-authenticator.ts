@@ -6,7 +6,7 @@ import {
 import type { AppConfig } from "../../config.js";
 import { DomainError } from "../../shared/domain-error.js";
 import { getBearerToken } from "./identity.service.js";
-import type { Principal, PrincipalAuthenticator } from "./identity.types.js";
+import type { AuthenticatedIdentity, PrincipalAuthenticator } from "./identity.types.js";
 
 /**
  * Baseline role for every verified identity. Workspace and document capabilities
@@ -27,19 +27,14 @@ export type AuthServiceConfigFields = Pick<
 >;
 
 /**
- * Maps a verified Auth Service identity onto a Zhishu principal. The identity id
- * is the Casdoor "organization/name" key: the organization is the data-isolation
- * domain (`tenantId`, same slot as the mock "local"), the name is the username.
+ * Preserves the verified Casdoor identity key; local user IDs are resolved by the guard.
  * The Auth Service profile carries no email; the directory keys on displayName.
  */
-export function principalFromVerifiedIdentity(identity: AuthServiceIdentity): Principal {
+export function identityFromVerifiedIdentity(identity: AuthServiceIdentity): AuthenticatedIdentity {
   const separator = identity.identityId.indexOf("/");
-  const organization =
-    separator > 0 ? identity.identityId.slice(0, separator) : identity.identityId;
   const username = separator > 0 ? identity.identityId.slice(separator + 1) : identity.identityId;
   return {
     identityId: identity.identityId,
-    tenantId: organization,
     username,
     displayName: identity.displayName || username,
     email: "",
@@ -70,11 +65,11 @@ export class AuthServiceIdentityService implements PrincipalAuthenticator {
    * Invalid credentials authenticate as null (401 via the guard); transport or
    * response failures surface as 503 so stale data is never treated as trusted.
    */
-  async authenticate(authorization: string | undefined): Promise<Principal | null> {
+  async authenticate(authorization: string | undefined): Promise<AuthenticatedIdentity | null> {
     const token = getBearerToken(authorization);
     if (!token) return null;
     try {
-      return principalFromVerifiedIdentity(await this.verifier.verifyAccessToken(token));
+      return identityFromVerifiedIdentity(await this.verifier.verifyAccessToken(token));
     } catch (error) {
       if (error instanceof AuthServiceError) {
         if (error.code === "INVALID_TOKEN") return null;

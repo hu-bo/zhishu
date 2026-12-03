@@ -28,8 +28,8 @@ const RUN_KEEP_DAYS = 7;
 
 /** Conversation owner: one internal identity or one signed public visitor. */
 export type ConversationOwner =
-  | { kind: "identity"; tenantId: string; identityId: string; siteId?: string }
-  | { kind: "visitor"; tenantId: string; visitorId: string; siteId: string };
+  | { kind: "identity"; userId: number; siteId?: string }
+  | { kind: "visitor"; visitorId: string; siteId: string };
 
 export interface CreateConversationCommand {
   owner: ConversationOwner;
@@ -55,7 +55,7 @@ export interface AdmitMessageCommand {
 export const DEFAULT_OWNER_HOURLY_MAX = 120;
 
 export interface AdmissionBudget {
-  tenantRunningMax: number;
+  globalRunningMax: number;
   ownerHourlyMax: number;
   siteHourlyMax?: number;
 }
@@ -118,9 +118,7 @@ export class AiService {
     private readonly log: (event: string, meta: Record<string, unknown>) => void = () => {},
     wake?: (conversationKey: string) => void,
   ) {
-    this.repository = new AiRepository(db, (tenantId, conversationId) =>
-      wake?.(`${tenantId}:${conversationId}`),
-    );
+    this.repository = new AiRepository(db, (conversationId) => wake?.(`${conversationId}`));
   }
 
   private tx<T>(fn: (tx: Parameters<Parameters<Database["transaction"]>[0]>[0]) => Promise<T>) {
@@ -134,9 +132,8 @@ export class AiService {
     return this.tx(async (tx) => {
       if (cmd.creationKey) {
         const existing = await this.repository.findConversationByCreationKey(tx, {
-          tenantId: cmd.owner.tenantId,
           creationKey: cmd.creationKey,
-          identityId: cmd.owner.kind === "identity" ? cmd.owner.identityId : undefined,
+          userId: cmd.owner.kind === "identity" ? cmd.owner.userId : undefined,
           visitorId: cmd.owner.kind === "visitor" ? cmd.owner.visitorId : undefined,
           siteId: cmd.owner.kind === "visitor" ? cmd.owner.siteId : (cmd.owner.siteId ?? null),
         });
@@ -144,8 +141,7 @@ export class AiService {
       }
       const conversation = await this.repository.insertConversation(tx, {
         id,
-        tenantId: cmd.owner.tenantId,
-        identityId: cmd.owner.kind === "identity" ? cmd.owner.identityId : null,
+        userId: cmd.owner.kind === "identity" ? cmd.owner.userId : null,
         visitorId: cmd.owner.kind === "visitor" ? cmd.owner.visitorId : null,
         siteId: cmd.owner.kind === "visitor" ? cmd.owner.siteId : (cmd.owner.siteId ?? null),
         scopeSelection: cmd.scope,
@@ -158,17 +154,14 @@ export class AiService {
     });
   }
 
-  async getConversation(tenantId: string, conversationId: string): Promise<ConversationRow> {
-    const row = await this.repository.findConversation(this.db, tenantId, conversationId);
+  async getConversation(conversationId: string): Promise<ConversationRow> {
+    const row = await this.repository.findConversation(this.db, conversationId);
     if (!row) throw new DomainError("NOT_FOUND", "会话不存在");
     return row;
   }
 
   async refresh(conversation: ConversationRow): Promise<ConversationRow> {
-    return (
-      (await this.repository.findConversation(this.db, conversation.tenantId, conversation.id)) ??
-      conversation
-    );
+    return (await this.repository.findConversation(this.db, conversation.id)) ?? conversation;
   }
 
   async listConversations(
@@ -176,8 +169,7 @@ export class AiService {
     filter: { targetDocumentId?: string; limit?: number } = {},
   ): Promise<ConversationRow[]> {
     return this.repository.listConversations(this.db, {
-      tenantId: owner.tenantId,
-      identityId: owner.kind === "identity" ? owner.identityId : undefined,
+      userId: owner.kind === "identity" ? owner.userId : undefined,
       visitorId: owner.kind === "visitor" ? owner.visitorId : undefined,
       siteId: owner.kind === "visitor" ? owner.siteId : undefined,
       targetDocumentId: filter.targetDocumentId,
@@ -198,20 +190,15 @@ export class AiService {
     return this.tx(async (tx) => {
       // Fixed lock order: admission key, then conversation row.
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`ai-admit:${cmd.conversation.tenantId}:${cmd.conversation.id}`},719202))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`ai-admit:${cmd.conversation.id}`},719202))`,
       );
-      const conversation = await this.repository.lockConversation(
-        tx,
-        cmd.conversation.tenantId,
-        cmd.conversation.id,
-      );
+      const conversation = await this.repository.lockConversation(tx, cmd.conversation.id);
       if (!conversation) throw new DomainError("NOT_FOUND", "会话不存在");
       if (conversation.status !== "active") throw new DomainError("CONFLICT", "会话不可继续");
       if (conversation.contextRevision !== cmd.expectedContextRevision)
         throw new DomainError("CONFLICT", "上下文已更新，请基于新上下文重新提交");
       const byKey = await this.repository.findRunByIdempotency(
         tx,
-        conversation.tenantId,
         conversation.id,
         cmd.idempotencyKey,
       );
@@ -223,41 +210,32 @@ export class AiService {
       }
       const byClient = await this.repository.findMessageByClientId(
         tx,
-        conversation.tenantId,
         conversation.id,
         cmd.clientMessageId,
       );
       if (byClient) {
-        const run = await this.repository.findRun(tx, conversation.tenantId, byClient.runId);
+        const run = await this.repository.findRun(tx, byClient.runId);
         if (!run) throw new DomainError("CONFLICT", "消息缺少任务");
         if (run.inputHash !== inputHash)
           throw new DomainError("IDEMPOTENCY_KEY_REUSED", "同一消息标识不能用于不同输入");
         return { run, message: byClient, replayed: true };
       }
-      const active = await this.repository.listActiveRuns(
-        tx,
-        conversation.tenantId,
-        conversation.id,
-      );
+      const active = await this.repository.listActiveRuns(tx, conversation.id);
       if (active.filter((r) => r.status === "queued").length >= QUEUED_CAP)
         throw new DomainError("RESOURCE_LIMIT", "等待队列已满");
-      const tenantRunning = await this.repository.countActiveByOwner(tx, {
-        tenantId: conversation.tenantId,
-      });
-      if (tenantRunning >= budget.tenantRunningMax)
-        throw new DomainError("RESOURCE_LIMIT", "租户并发生成已满，请稍后重试");
+      const globalRunning = await this.repository.countActiveByOwner(tx, {});
+      if (globalRunning >= budget.globalRunningMax)
+        throw new DomainError("RESOURCE_LIMIT", "系统并发生成已满，请稍后重试");
       const ownerActive = await this.repository.countActiveByOwner(tx, {
-        tenantId: conversation.tenantId,
-        identityId: conversation.identityId ?? undefined,
+        userId: conversation.userId ?? undefined,
         visitorId: conversation.visitorId ?? undefined,
       });
       if (ownerActive >= 1) throw new DomainError("RESOURCE_LIMIT", "当前身份已有生成中的会话");
       const hourWindow = new Date(Date.now() - 3_600_000);
-      if (conversation.identityId) {
+      if (conversation.userId) {
         const ownerRecent = await this.repository.countRuns(tx, {
-          tenantId: conversation.tenantId,
           statuses: ACTIVE_RUN,
-          identityId: conversation.identityId,
+          userId: conversation.userId,
           since: hourWindow,
         });
         if (ownerRecent >= budget.ownerHourlyMax)
@@ -265,7 +243,6 @@ export class AiService {
       }
       if (conversation.siteId && budget.siteHourlyMax !== undefined) {
         const siteRecent = await this.repository.countRuns(tx, {
-          tenantId: conversation.tenantId,
           statuses: ACTIVE_RUN,
           siteId: conversation.siteId,
           since: hourWindow,
@@ -276,7 +253,6 @@ export class AiService {
       const runId = `run_${randomUUID().replaceAll("-", "")}`;
       const run = await this.repository.insertRun(tx, {
         id: runId,
-        tenantId: conversation.tenantId,
         conversationId: conversation.id,
         idempotencyKey: cmd.idempotencyKey,
         inputHash,
@@ -286,7 +262,6 @@ export class AiService {
       });
       const message = await this.repository.insertMessage(tx, {
         id: `msg_${randomUUID().replaceAll("-", "")}`,
-        tenantId: conversation.tenantId,
         conversationId: conversation.id,
         runId,
         role: "user",
@@ -318,12 +293,7 @@ export class AiService {
     conversation: ConversationRow,
     run: RunRow,
   ): Promise<MessageRow> {
-    const found = await this.repository.userMessage(
-      tx,
-      conversation.tenantId,
-      conversation.id,
-      run.id,
-    );
+    const found = await this.repository.userMessage(tx, conversation.id, run.id);
     if (!found) throw new DomainError("CONFLICT", "任务缺少输入消息");
     return found;
   }
@@ -331,11 +301,7 @@ export class AiService {
   /** Claim one queued run under the conversation single-writer rule with a fencing token. */
   async claimRun(conversation: ConversationRow, leaseMs: number): Promise<RunRow | undefined> {
     return this.tx(async (tx) => {
-      const locked = await this.repository.lockConversation(
-        tx,
-        conversation.tenantId,
-        conversation.id,
-      );
+      const locked = await this.repository.lockConversation(tx, conversation.id);
       if (!locked) return;
       const run = await this.repository.claimQueuedRun(
         tx,
@@ -358,7 +324,7 @@ export class AiService {
   /** Fenced execution/lease/usage write. Undefined means the lease was lost: stop all work. */
   async writeExecution(input: ExecutionWrite): Promise<RunRow | undefined> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, input.run.tenantId, input.run.id);
+      const current = await this.repository.lockRun(tx, input.run.id);
       if (
         !current ||
         current.leaseOwner !== input.owner ||
@@ -387,11 +353,7 @@ export class AiService {
       });
       if (!updated) return;
       if (input.emitEvent === false) return updated;
-      const conversation = await this.repository.lockConversation(
-        tx,
-        updated.tenantId,
-        updated.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, updated.conversationId);
       if (conversation) {
         const execution = updated.execution;
         await this.repository.appendEvent(tx, conversation, {
@@ -414,7 +376,7 @@ export class AiService {
     cmd: RegisterArtifactCommand,
   ): Promise<{ artifact: ArtifactRow; created: boolean; run: RunRow }> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, cmd.run.tenantId, cmd.run.id);
+      const current = await this.repository.lockRun(tx, cmd.run.id);
       if (
         !current ||
         current.leaseOwner !== cmd.owner ||
@@ -429,7 +391,6 @@ export class AiService {
       }) as AssistantExecution;
       const inserted = await this.repository.insertArtifact(tx, {
         id: `art_${randomUUID().replaceAll("-", "")}`,
-        tenantId: current.tenantId,
         conversationId: current.conversationId,
         runId: current.id,
         producerCallId: cmd.producerCallId,
@@ -443,7 +404,7 @@ export class AiService {
       });
       if (!inserted.created) return { ...inserted, run: current };
       if (cmd.evidenceIds.length)
-        await this.repository.setArtifactPayload(tx, current.tenantId, inserted.artifact.id, {
+        await this.repository.setArtifactPayload(tx, inserted.artifact.id, {
           evidenceRefs: cmd.evidenceIds.map((evidenceId) => ({
             evidenceArtifactId: inserted.artifact.id,
             evidenceId,
@@ -469,17 +430,9 @@ export class AiService {
         if (!updated) throw new DomainError("CONFLICT", "执行所有权已丢失");
         tracked = updated;
       }
-      const conversation = await this.repository.lockConversation(
-        tx,
-        current.tenantId,
-        current.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, current.conversationId);
       if (conversation) {
-        const stored = await this.repository.findArtifact(
-          tx,
-          current.tenantId,
-          inserted.artifact.id,
-        );
+        const stored = await this.repository.findArtifact(tx, inserted.artifact.id);
         await this.repository.appendEvent(tx, conversation, {
           eventId: randomUUID(),
           type: "artifact.created",
@@ -499,7 +452,7 @@ export class AiService {
     parts: MessagePart[],
   ): Promise<MessageRow | undefined> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, run.tenantId, run.id);
+      const current = await this.repository.lockRun(tx, run.id);
       if (
         !current ||
         current.leaseOwner !== owner ||
@@ -509,7 +462,6 @@ export class AiService {
         return;
       const staged = await this.repository.upsertStagedAssistant(tx, {
         id: `amsg_${current.id}`,
-        tenantId: current.tenantId,
         conversationId: current.conversationId,
         runId: current.id,
         parts,
@@ -530,7 +482,7 @@ export class AiService {
   /** Final product commit: fenced Run terminal, staged output and artifacts committed, events. */
   async commitRunOutput(cmd: CommitOutputCommand): Promise<RunRow> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, cmd.run.tenantId, cmd.run.id);
+      const current = await this.repository.lockRun(tx, cmd.run.id);
       if (
         !current ||
         current.leaseOwner !== cmd.owner ||
@@ -539,11 +491,7 @@ export class AiService {
       )
         throw new DomainError("CONFLICT", "执行所有权已丢失");
       if (TERMINAL_RUN.includes(current.status)) return current;
-      const conversation = await this.repository.lockConversation(
-        tx,
-        current.tenantId,
-        current.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, current.conversationId);
       if (!conversation) throw new DomainError("CONFLICT", "会话不存在");
       const updated = await this.repository.patchRunFenced(tx, current, cmd.owner, {
         status: cmd.status,
@@ -559,7 +507,7 @@ export class AiService {
         errorCode: cmd.errorCode ?? null,
       };
       for (const artifactId of cmd.artifactIdsToCommit ?? []) {
-        const committed = await this.repository.commitArtifact(tx, settled.tenantId, artifactId);
+        const committed = await this.repository.commitArtifact(tx, artifactId);
         if (committed)
           await this.repository.appendEvent(tx, conversation, {
             eventId: randomUUID(),
@@ -570,19 +518,18 @@ export class AiService {
           });
       }
       if (cmd.assistantParts) {
-        const existing = await this.repository.assistantMessage(tx, settled.tenantId, settled.id);
+        const existing = await this.repository.assistantMessage(tx, settled.id);
         const staged =
           existing ??
           (await this.repository.upsertStagedAssistant(tx, {
             id: `amsg_${settled.id}`,
-            tenantId: settled.tenantId,
             conversationId: settled.conversationId,
             runId: settled.id,
             parts: cmd.assistantParts,
             generationAttempt: settled.attempt,
           }));
         if (staged && staged.state === "staged") {
-          const committed = await this.repository.commitMessage(tx, settled.tenantId, staged.id);
+          const committed = await this.repository.commitMessage(tx, staged.id);
           if (committed)
             await this.repository.appendEvent(tx, conversation, {
               eventId: randomUUID(),
@@ -611,7 +558,7 @@ export class AiService {
     approval: ToolApproval,
   ): Promise<RunRow | undefined> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, run.tenantId, run.id);
+      const current = await this.repository.lockRun(tx, run.id);
       if (
         !current ||
         current.leaseOwner !== owner ||
@@ -633,11 +580,7 @@ export class AiService {
         status: "waiting-approval",
       });
       if (!updated) return;
-      const conversation = await this.repository.lockConversation(
-        tx,
-        updated.tenantId,
-        updated.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, updated.conversationId);
       if (conversation)
         await this.repository.appendEvent(tx, conversation, {
           eventId: randomUUID(),
@@ -660,7 +603,7 @@ export class AiService {
     outcome: ToolApproval["status"];
   }): Promise<void> {
     await this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, input.run.tenantId, input.run.id);
+      const current = await this.repository.lockRun(tx, input.run.id);
       if (
         !current ||
         current.leaseOwner !== input.owner ||
@@ -685,11 +628,7 @@ export class AiService {
         status: current.status === "waiting-approval" ? "running" : current.status,
       });
       if (!updated) return;
-      const conversation = await this.repository.lockConversation(
-        tx,
-        updated.tenantId,
-        updated.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, updated.conversationId);
       if (conversation)
         await this.repository.appendEvent(tx, conversation, {
           eventId: randomUUID(),
@@ -706,29 +645,19 @@ export class AiService {
    * closes the Run; staged output re-delivers without regeneration; otherwise a new attempt.
    */
   async retryRun(
-    tenantId: string,
     runId: string,
   ): Promise<{ kind: "already-terminal" | "queued" | "redeliver-staged"; run: RunRow }> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, tenantId, runId);
+      const current = await this.repository.lockRun(tx, runId);
       if (!current) throw new DomainError("NOT_FOUND", "任务不存在");
       if (current.status === "completed") return { kind: "already-terminal", run: current };
       if (current.status !== "failed" && current.status !== "interrupted")
         throw new DomainError("CONFLICT", "当前状态不能重试");
-      const conversation = await this.repository.lockConversation(
-        tx,
-        current.tenantId,
-        current.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, current.conversationId);
       if (!conversation) throw new DomainError("CONFLICT", "会话不存在");
-      const assistant = await this.repository.assistantMessage(tx, tenantId, current.id);
+      const assistant = await this.repository.assistantMessage(tx, current.id);
       if (assistant?.state === "committed") {
-        const closed = await this.repository.setRunStatusUnleased(
-          tx,
-          tenantId,
-          current.id,
-          "completed",
-        );
+        const closed = await this.repository.setRunStatusUnleased(tx, current.id, "completed");
         const settled = closed ?? current;
         await this.repository.appendEvent(tx, conversation, {
           eventId: randomUUID(),
@@ -739,7 +668,7 @@ export class AiService {
         });
         return { kind: "already-terminal", run: settled };
       }
-      const bumped = await this.repository.bumpRunAttempt(tx, tenantId, current.id, [
+      const bumped = await this.repository.bumpRunAttempt(tx, current.id, [
         "failed",
         "interrupted",
       ]);
@@ -766,7 +695,6 @@ export class AiService {
       seen.add(queuedRun.conversationId);
       const conversation = await this.repository.findConversation(
         this.db,
-        queuedRun.tenantId,
         queuedRun.conversationId,
       );
       if (!conversation || conversation.status !== "active") continue;
@@ -776,50 +704,37 @@ export class AiService {
     return undefined;
   }
 
-  async readRun(tenantId: string, runId: string): Promise<RunRow | undefined> {
-    return this.repository.findRun(this.db, tenantId, runId);
+  async readRun(runId: string): Promise<RunRow | undefined> {
+    return this.repository.findRun(this.db, runId);
   }
 
-  async readMessage(tenantId: string, messageId: string): Promise<MessageRow | undefined> {
-    return this.repository.findMessage(this.db, tenantId, messageId);
+  async readMessage(messageId: string): Promise<MessageRow | undefined> {
+    return this.repository.findMessage(this.db, messageId);
   }
 
-  async userMessageForRun(
-    tenantId: string,
-    runId: string,
-    conversationId: string,
-  ): Promise<MessageRow | undefined> {
-    return this.repository.userMessage(this.db, tenantId, conversationId, runId);
+  async userMessageForRun(runId: string, conversationId: string): Promise<MessageRow | undefined> {
+    return this.repository.userMessage(this.db, conversationId, runId);
   }
 
-  async listCommittedMessages(
-    tenantId: string,
-    conversationId: string,
-    limit: number,
-  ): Promise<MessageRow[]> {
+  async listCommittedMessages(conversationId: string, limit: number): Promise<MessageRow[]> {
     const rows = await this.repository.listMessages(this.db, {
-      tenantId,
       conversationId,
       limit,
     });
     return [...rows].reverse();
   }
 
-  async cancelRun(tenantId: string, runId: string): Promise<RunRow> {
+  async cancelRun(runId: string): Promise<RunRow> {
     return this.tx(async (tx) => {
-      const current = await this.repository.lockRun(tx, tenantId, runId);
+      const current = await this.repository.lockRun(tx, runId);
       if (!current) throw new DomainError("NOT_FOUND", "任务不存在");
       if (TERMINAL_RUN.includes(current.status)) return current;
-      const marked = await this.repository.markCancelRequested(tx, tenantId, runId);
+      const marked = await this.repository.markCancelRequested(tx, runId);
       const finalized =
         current.status === "queued"
-          ? await this.repository.setRunStatusUnleased(tx, tenantId, runId, "cancelled")
+          ? await this.repository.setRunStatusUnleased(tx, runId, "cancelled")
           : marked;
-      const conversation = await this.repository.lockConversation(
-        tx,
-        tenantId,
-        current.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, current.conversationId);
       if (conversation && finalized)
         await this.repository.appendEvent(tx, conversation, {
           eventId: randomUUID(),
@@ -839,22 +754,18 @@ export class AiService {
     scope: ScopeSelection,
   ): Promise<{ conversation: ConversationRow; cancelledRunIds: string[] }> {
     return this.tx(async (tx) => {
-      const locked = await this.repository.lockConversation(
-        tx,
-        conversation.tenantId,
-        conversation.id,
-      );
+      const locked = await this.repository.lockConversation(tx, conversation.id);
       if (!locked) throw new DomainError("NOT_FOUND", "会话不存在");
       if (locked.contextRevision !== expectedContextRevision)
         throw new DomainError("CONFLICT", "上下文已更新，请刷新后重试");
-      const active = await this.repository.listActiveRuns(tx, locked.tenantId, locked.id);
+      const active = await this.repository.listActiveRuns(tx, locked.id);
       const cancelledRunIds: string[] = [];
       for (const run of active) {
         if (run.status === "queued") {
-          await this.repository.setRunStatusUnleased(tx, locked.tenantId, run.id, "cancelled");
+          await this.repository.setRunStatusUnleased(tx, run.id, "cancelled");
           cancelledRunIds.push(run.id);
         } else if (run.status === "running" || run.status === "waiting-approval") {
-          await this.repository.markCancelRequested(tx, locked.tenantId, run.id);
+          await this.repository.markCancelRequested(tx, run.id);
           cancelledRunIds.push(run.id);
         }
       }
@@ -885,23 +796,19 @@ export class AiService {
     targetDocumentId: string,
   ): Promise<{ conversation: ConversationRow; cancelledRunIds: string[] }> {
     return this.tx(async (tx) => {
-      const locked = await this.repository.lockConversation(
-        tx,
-        conversation.tenantId,
-        conversation.id,
-      );
+      const locked = await this.repository.lockConversation(tx, conversation.id);
       if (!locked) throw new DomainError("NOT_FOUND", "会话不存在");
       if (locked.siteId) throw new DomainError("FORBIDDEN", "公开会话不能绑定文档目标");
       if (locked.contextRevision !== expectedContextRevision)
         throw new DomainError("CONFLICT", "上下文已更新，请刷新后重试");
-      const active = await this.repository.listActiveRuns(tx, locked.tenantId, locked.id);
+      const active = await this.repository.listActiveRuns(tx, locked.id);
       const cancelledRunIds: string[] = [];
       for (const run of active) {
         if (run.status === "queued") {
-          await this.repository.setRunStatusUnleased(tx, locked.tenantId, run.id, "cancelled");
+          await this.repository.setRunStatusUnleased(tx, run.id, "cancelled");
           cancelledRunIds.push(run.id);
         } else if (run.status === "running" || run.status === "waiting-approval") {
-          await this.repository.markCancelRequested(tx, locked.tenantId, run.id);
+          await this.repository.markCancelRequested(tx, run.id);
           cancelledRunIds.push(run.id);
         }
       }
@@ -930,23 +837,19 @@ export class AiService {
   }
 
   /** Revocation transaction: withdraw staged, cancel active runs, bump revision. */
-  async invalidateContext(
-    tenantId: string,
-    conversationIds: string[],
-    reason: string,
-  ): Promise<void> {
+  async invalidateContext(conversationIds: string[], reason: string): Promise<void> {
     for (const id of conversationIds) {
       await this.tx(async (tx) => {
-        const conversation = await this.repository.lockConversation(tx, tenantId, id);
+        const conversation = await this.repository.lockConversation(tx, id);
         if (!conversation) return;
-        await this.repository.withdrawMessages(tx, tenantId, id);
-        const active = await this.repository.listActiveRuns(tx, tenantId, id);
+        await this.repository.withdrawMessages(tx, id);
+        const active = await this.repository.listActiveRuns(tx, id);
         const cancelledRunIds: string[] = [];
         for (const run of active) {
           cancelledRunIds.push(run.id);
           if (run.status === "running" || run.status === "waiting-approval")
-            await this.repository.markCancelRequested(tx, tenantId, run.id);
-          else await this.repository.setRunStatusUnleased(tx, tenantId, run.id, "cancelled");
+            await this.repository.markCancelRequested(tx, run.id);
+          else await this.repository.setRunStatusUnleased(tx, run.id, "cancelled");
         }
         await this.repository.updateConversation(tx, conversation, {
           contextRevision: conversation.contextRevision + 1,
@@ -970,7 +873,6 @@ export class AiService {
 
   /** Record a review decision; duplicate decisionId replays, unknown application keeps pending. */
   async recordProposalReview(input: {
-    tenantId: string;
     artifactId: string;
     expectedRevision: number;
     decisionId: string;
@@ -980,7 +882,7 @@ export class AiService {
     receipt?: StructureReceipt | null;
   }): Promise<{ changed: boolean; artifact: ArtifactRow }> {
     return this.tx(async (tx) => {
-      const artifact = await this.repository.lockArtifact(tx, input.tenantId, input.artifactId);
+      const artifact = await this.repository.lockArtifact(tx, input.artifactId);
       if (!artifact || artifact.kind !== "proposal")
         throw new DomainError("NOT_FOUND", "提案不存在");
       const receipts = artifact.review?.receipts ?? {};
@@ -1002,11 +904,7 @@ export class AiService {
         ...(input.receipt !== undefined ? { receipt: input.receipt } : {}),
       });
       if (!updated) throw new DomainError("CONFLICT", "提案状态已更新，请刷新后重试");
-      const conversation = await this.repository.lockConversation(
-        tx,
-        updated.tenantId,
-        updated.conversationId,
-      );
+      const conversation = await this.repository.lockConversation(tx, updated.conversationId);
       if (conversation)
         await this.repository.appendEvent(tx, conversation, {
           eventId: randomUUID(),
@@ -1030,26 +928,13 @@ export class AiService {
   ): Promise<import("@zhishu/chat-contracts").ConversationSnapshot> {
     const limit = page.limit ?? 60;
     const messages = await this.repository.listMessages(this.db, {
-      tenantId: conversation.tenantId,
       conversationId: conversation.id,
       limit,
       before: page.before,
     });
-    const runs = await this.repository.listRecentRuns(
-      this.db,
-      conversation.tenantId,
-      conversation.id,
-      50,
-    );
-    const artifacts = await this.repository.listArtifacts(
-      this.db,
-      conversation.tenantId,
-      conversation.id,
-      80,
-    );
-    const title =
-      (await this.repository.conversationTitle(this.db, conversation.id, conversation.tenantId)) ??
-      "对话";
+    const runs = await this.repository.listRecentRuns(this.db, conversation.id, 50);
+    const artifacts = await this.repository.listArtifacts(this.db, conversation.id, 80);
+    const title = (await this.repository.conversationTitle(this.db, conversation.id)) ?? "对话";
     return {
       conversation: conversationDto(conversation, title),
       messages: [...messages].reverse().map(messageDto),
@@ -1060,8 +945,8 @@ export class AiService {
     };
   }
 
-  async events(tenantId: string, conversationId: string, cursor: string, limit = 100) {
-    return this.repository.eventsAfter(this.db, tenantId, conversationId, cursor, limit);
+  async events(conversationId: string, cursor: string, limit = 100) {
+    return this.repository.eventsAfter(this.db, conversationId, cursor, limit);
   }
 
   /** Scheduler maintenance: stale leases, deadlines and reference-ordered GC. */
@@ -1069,7 +954,7 @@ export class AiService {
     const stale = await this.repository.staleRuns();
     for (const run of stale) {
       await this.tx(async (tx) => {
-        const current = await this.repository.lockRun(tx, run.tenantId, run.id);
+        const current = await this.repository.lockRun(tx, run.id);
         if (
           !current ||
           !["queued", "running", "waiting-approval", "interrupted"].includes(current.status)
@@ -1080,18 +965,8 @@ export class AiService {
           (current.status === "interrupted" && current.expiresAt < new Date());
         const target = current.status === "queued" ? "failed" : "interrupted";
         const code = deadline ? "DEADLINE" : "OWNER_EXITED";
-        const updated = await this.repository.setRunStatusUnleased(
-          tx,
-          current.tenantId,
-          current.id,
-          target,
-          code,
-        );
-        const conversation = await this.repository.lockConversation(
-          tx,
-          current.tenantId,
-          current.conversationId,
-        );
+        const updated = await this.repository.setRunStatusUnleased(tx, current.id, target, code);
+        const conversation = await this.repository.lockConversation(tx, current.conversationId);
         if (conversation && updated)
           await this.repository.appendEvent(tx, conversation, {
             eventId: randomUUID(),
@@ -1106,13 +981,9 @@ export class AiService {
     const expired = await this.repository.expiredConversations();
     for (const conversation of expired) {
       const deleted = await this.tx(async (tx) => {
-        const locked = await this.repository.lockConversation(
-          tx,
-          conversation.tenantId,
-          conversation.id,
-        );
+        const locked = await this.repository.lockConversation(tx, conversation.id);
         if (!locked) return false;
-        return this.repository.deleteConversationRows(tx, locked.tenantId, locked.id);
+        return this.repository.deleteConversationRows(tx, locked.id);
       });
       if (deleted) this.log("ai_conversation_gc", { conversationId: conversation.id });
       else
@@ -1123,25 +994,21 @@ export class AiService {
     }
   }
 
-  async findArtifact(tenantId: string, artifactId: string): Promise<ArtifactRow | undefined> {
-    return this.repository.findArtifact(this.db, tenantId, artifactId);
+  async findArtifact(artifactId: string): Promise<ArtifactRow | undefined> {
+    return this.repository.findArtifact(this.db, artifactId);
   }
 
-  async listArtifacts(
-    tenantId: string,
-    conversationId: string,
-    limit = 80,
-  ): Promise<ArtifactRow[]> {
-    return this.repository.listArtifacts(this.db, tenantId, conversationId, limit);
+  async listArtifacts(conversationId: string, limit = 80): Promise<ArtifactRow[]> {
+    return this.repository.listArtifacts(this.db, conversationId, limit);
   }
 
-  async listActiveRuns(tenantId: string, conversationId: string): Promise<RunRow[]> {
-    return this.repository.listActiveRuns(this.db, tenantId, conversationId);
+  async listActiveRuns(conversationId: string): Promise<RunRow[]> {
+    return this.repository.listActiveRuns(this.db, conversationId);
   }
 
-  async listConversationsByIds(tenantId: string, ids: string[]): Promise<ConversationRow[]> {
+  async listConversationsByIds(ids: string[]): Promise<ConversationRow[]> {
     if (!ids.length) return [];
-    return this.repository.listConversationsByIds(this.db, tenantId, ids);
+    return this.repository.listConversationsByIds(this.db, ids);
   }
 }
 

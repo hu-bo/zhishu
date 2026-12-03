@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import console from "node:console";
 import process from "node:process";
 import { Pool } from "pg";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { initializeTestSchema } from "../../database/test-schema.js";
 import { LlmAdapter, ToolCallId, type GenerateOptions } from "@zhishu/dsh-agent/kernel";
 import type { RagService } from "../modules/rag/rag.service.js";
 import type { EvidenceBundle } from "@zhishu/ai-contracts";
-import * as schema from "../../database/schema/index.js";
 import { buildApp } from "../app.js";
 import { loadConfig } from "../config.js";
 import { createCollaborationServer } from "../modules/collaboration/hocuspocus.server.js";
@@ -198,12 +196,7 @@ const config = loadConfig({
 });
 
 const pool = new Pool({ connectionString: databaseUrl, max: 10 });
-const migratorDb = drizzle(pool, { schema });
-await migrate(migratorDb, {
-  migrationsFolder: "database/migrations",
-  migrationsSchema: "drizzle",
-  migrationsTable: "__drizzle_migrations",
-});
+await initializeTestSchema((statement) => pool.query(statement));
 
 const metrics = new OperationsMetrics();
 const collaborationRef: { current?: ReturnType<typeof createCollaborationServer> } = {};

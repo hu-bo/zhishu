@@ -104,7 +104,6 @@ export class AiImages {
           .insert(aiImageJobs)
           .values({
             id: key,
-            tenantId: principal.tenantId,
             conversationId,
             runId,
             toolCallId: toolCallId.slice(0, 160),
@@ -208,10 +207,7 @@ export class AiImages {
                 .select({ providerResult: aiImageJobs.providerResult })
                 .from(aiImageJobs)
                 .where(
-                  and(
-                    eq(aiImageJobs.conversationId, conversationId),
-                    eq(aiImageJobs.id, jobId),
-                  ),
+                  and(eq(aiImageJobs.conversationId, conversationId), eq(aiImageJobs.id, jobId)),
                 )
                 .limit(1);
               void signal;
@@ -250,13 +246,10 @@ export class AiImages {
 
   private objectKey(principal: Principal, id: string, assetId: string) {
     // Storage layout predates the unified assistant; existing objects keep their keys.
-    return `tenants/${principal.tenantId}/writing/${id}/${assetId}.png`;
+    return `writing/${id}/${assetId}.png`;
   }
 
-  async list(
-    tenantId: string,
-    conversationId: string,
-  ): Promise<{ key: string; runId: string; job: ImageJob }[]> {
+  async list(conversationId: string): Promise<{ key: string; runId: string; job: ImageJob }[]> {
     const rows = await this.db
       .select({
         id: aiImageJobs.id,
@@ -266,7 +259,7 @@ export class AiImages {
         providerResult: aiImageJobs.providerResult,
       })
       .from(aiImageJobs)
-      .where(and(eq(aiImageJobs.tenantId, tenantId), eq(aiImageJobs.conversationId, conversationId)))
+      .where(and(eq(aiImageJobs.conversationId, conversationId)))
       .orderBy(asc(aiImageJobs.updatedAt))
       .limit(20);
     return rows.flatMap<{ key: string; runId: string; job: ImageJob }>((r) => {
@@ -326,7 +319,11 @@ export class AiImages {
       .set({
         status: "ready",
         assetId,
-        providerResult: { width: buffered.width, height: buffered.height, mime: "image/png" } satisfies ReadyMeta,
+        providerResult: {
+          width: buffered.width,
+          height: buffered.height,
+          mime: "image/png",
+        } satisfies ReadyMeta,
         updatedAt: new Date(),
       })
       .where(and(eq(aiImageJobs.id, jobKey), eq(aiImageJobs.conversationId, conversationId)));
@@ -337,13 +334,7 @@ export class AiImages {
     const [row] = await this.db
       .select({ assetId: aiImageJobs.assetId, status: aiImageJobs.status })
       .from(aiImageJobs)
-      .where(
-        and(
-          eq(aiImageJobs.conversationId, conversationId),
-          eq(aiImageJobs.assetId, assetId),
-          eq(aiImageJobs.tenantId, principal.tenantId),
-        ),
-      )
+      .where(and(eq(aiImageJobs.conversationId, conversationId), eq(aiImageJobs.assetId, assetId)))
       .limit(1);
     if (!row || row.status !== "ready" || !this.storage)
       throw new DomainError("NOT_FOUND", "图片不可访问");
@@ -356,13 +347,7 @@ export class AiImages {
   }
 
   /** Conversation deletion must also drop job rows (module-owned GC hook). */
-  async purgeConversation(
-    tx: Pick<Database, "delete">,
-    tenantId: string,
-    conversationId: string,
-  ) {
-    await tx
-      .delete(aiImageJobs)
-      .where(and(eq(aiImageJobs.tenantId, tenantId), eq(aiImageJobs.conversationId, conversationId)));
+  async purgeConversation(tx: Pick<Database, "delete">, conversationId: string) {
+    await tx.delete(aiImageJobs).where(and(eq(aiImageJobs.conversationId, conversationId)));
   }
 }

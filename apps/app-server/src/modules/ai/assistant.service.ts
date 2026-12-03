@@ -106,8 +106,7 @@ export interface DraftDocumentPort {
   createDraftInTx(
     tx: DocumentWriteTransaction,
     input: {
-      tenantId: string;
-      identityId: string;
+      userId: number;
       title: string;
       workspaceId: string;
       content: DocumentContent;
@@ -122,7 +121,7 @@ export type AssistantAudience =
   | { kind: "internal"; principal: Principal }
   | {
       kind: "site";
-      tenantId: string;
+
       siteId: string;
       visitorId: string;
       approved: readonly { documentId: string; workspaceId: string; publicLabel: string }[];
@@ -297,30 +296,25 @@ export class AssistantService {
     if (audience.kind === "internal")
       return {
         kind: "identity",
-        tenantId: audience.principal.tenantId,
-        identityId: audience.principal.identityId,
+        userId: audience.principal.userId,
       };
     if (audience.internal)
       return {
         kind: "identity",
-        tenantId: audience.tenantId,
-        identityId: audience.internal.identityId,
+        userId: audience.internal.userId,
         siteId: audience.siteId,
       };
     return {
       kind: "visitor",
-      tenantId: audience.tenantId,
       visitorId: audience.visitorId,
       siteId: audience.siteId,
     };
   }
 
   private requireOwned(conversation: ConversationRow, audience: AssistantAudience): void {
-    const tenantId = audienceTenant(audience);
-    if (conversation.tenantId !== tenantId) throw new DomainError("NOT_FOUND", "会话不存在");
     if (audience.kind === "internal") {
       if (
-        conversation.identityId !== audience.principal.identityId ||
+        conversation.userId !== audience.principal.userId ||
         conversation.visitorId ||
         conversation.siteId
       )
@@ -329,7 +323,7 @@ export class AssistantService {
     }
     if (conversation.siteId !== audience.siteId) throw new DomainError("NOT_FOUND", "会话不存在");
     if (audience.internal) {
-      if (conversation.identityId !== audience.internal.identityId || conversation.visitorId)
+      if (conversation.userId !== audience.internal.userId || conversation.visitorId)
         throw new DomainError("NOT_FOUND", "会话不存在");
     } else if (conversation.visitorId !== audience.visitorId)
       throw new DomainError("NOT_FOUND", "会话不存在");
@@ -344,12 +338,11 @@ export class AssistantService {
         throw new DomainError("AI_ACCESS_REVOKED", "所选资料不在本站点公开范围内");
       return {
         kind: "site",
-        tenantId: audience.tenantId,
         approved: audience.approved,
         documentIds: selection.documentIds,
       };
     }
-    return { kind: "site", tenantId: audience.tenantId, approved: audience.approved };
+    return { kind: "site", approved: audience.approved };
   }
 
   // ------------------------------------------------------------- conversations
@@ -390,10 +383,7 @@ export class AssistantService {
     conversationId: string,
     page?: { before?: string; limit?: number },
   ): Promise<ConversationSnapshot> {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
     return this.projectSnapshot(audience, await this.deps.store.snapshot(conversation, page));
   }
@@ -410,7 +400,7 @@ export class AssistantService {
       if (message.role === "assistant") {
         let allowed = runAllowed.get(message.runId);
         if (allowed === undefined) {
-          allowed = await this.publicRunAllowed(audience.tenantId, message.runId, approved);
+          allowed = await this.publicRunAllowed(message.runId, approved);
           runAllowed.set(message.runId, allowed);
         }
         if (!allowed) continue;
@@ -430,21 +420,16 @@ export class AssistantService {
 
   /** A public answer stays visible only while every evidence source handed to the model is approved. */
   private async publicRunAllowed(
-    tenantId: string,
     runId: string,
     approved: ReadonlySet<string>,
     artifactCache?: Map<string, boolean>,
   ): Promise<boolean> {
-    const run = await this.deps.store.readRun(tenantId, runId);
+    const run = await this.deps.store.readRun(runId);
     if (!run) return false;
     for (const ref of run.execution?.evidenceRefs ?? []) {
       let sourceAllowed = artifactCache?.get(ref.evidenceArtifactId);
       if (sourceAllowed === undefined) {
-        sourceAllowed = await this.evidenceArtifactApproved(
-          tenantId,
-          ref.evidenceArtifactId,
-          approved,
-        );
+        sourceAllowed = await this.evidenceArtifactApproved(ref.evidenceArtifactId, approved);
         artifactCache?.set(ref.evidenceArtifactId, sourceAllowed);
       }
       if (!sourceAllowed) return false;
@@ -453,11 +438,10 @@ export class AssistantService {
   }
 
   private async evidenceArtifactApproved(
-    tenantId: string,
     artifactId: string,
     approved: ReadonlySet<string>,
   ): Promise<boolean> {
-    const artifact = await this.deps.store.findArtifact(tenantId, artifactId);
+    const artifact = await this.deps.store.findArtifact(artifactId);
     if (!artifact || artifact.state !== "committed") return false;
     const bundle = artifact.payload as EvidenceBundle;
     return bundle.sources.every(
@@ -474,7 +458,7 @@ export class AssistantService {
   ): Promise<{ runId: string }> {
     this.requireEnabled();
     const store = this.deps.store;
-    const conversation = await store.getConversation(audienceTenant(audience), conversationId);
+    const conversation = await store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
     if (conversation.configurationId && conversation.configurationId !== this.configurationId())
       throw new DomainError("CONFLICT", "模型配置已更新，请在新上下文继续");
@@ -554,12 +538,9 @@ export class AssistantService {
         context,
       },
       {
-        tenantRunningMax: this.deps.config.AI_MAX_CONCURRENT,
+        globalRunningMax: this.deps.config.AI_MAX_CONCURRENT,
         ownerHourlyMax: DEFAULT_OWNER_HOURLY_MAX,
-        siteHourlyMax:
-          audience.kind === "site"
-            ? await this.siteQuota(conversation.tenantId, audience.siteId)
-            : undefined,
+        siteHourlyMax: audience.kind === "site" ? await this.siteQuota(audience.siteId) : undefined,
       },
     );
     this.kick();
@@ -612,7 +593,7 @@ export class AssistantService {
   }> {
     this.requireEnabled();
     const store = this.deps.store;
-    const conversation = await store.getConversation(principal.tenantId, conversationId);
+    const conversation = await store.getConversation(conversationId);
     this.requireOwned(conversation, { kind: "internal", principal });
     if (conversation.siteId) throw new DomainError("FORBIDDEN", "公开会话不能创建草稿");
     if (conversation.targetDocumentId)
@@ -623,7 +604,7 @@ export class AssistantService {
         status: "already-bound",
       };
     // In-flight create-draft runs are returned even under a different idempotency key.
-    const active = await store.listActiveRuns(conversation.tenantId, conversation.id);
+    const active = await store.listActiveRuns(conversation.id);
     const inflight = active.find((run) => run.context.command === "create-draft");
     if (inflight) return { runId: inflight.id, replayed: true, status: "in-progress" };
     await requireWorkspaceOrganizer(this.deps.db, principal, body.workspaceId);
@@ -654,7 +635,7 @@ export class AssistantService {
           context,
         },
         {
-          tenantRunningMax: this.deps.config.AI_MAX_CONCURRENT,
+          globalRunningMax: this.deps.config.AI_MAX_CONCURRENT,
           ownerHourlyMax: DEFAULT_OWNER_HOURLY_MAX,
         },
       );
@@ -663,7 +644,7 @@ export class AssistantService {
     } catch (error) {
       // A concurrent create-draft won the admission race: return it instead of a second draft.
       if (error instanceof DomainError && error.code === "RESOURCE_LIMIT") {
-        const racing = (await store.listActiveRuns(conversation.tenantId, conversation.id)).find(
+        const racing = (await store.listActiveRuns(conversation.id)).find(
           (run) => run.context.command === "create-draft",
         );
         if (racing) return { runId: racing.id, replayed: true, status: "in-progress" };
@@ -679,7 +660,7 @@ export class AssistantService {
     body: { targetDocumentId: string; expectedContextRevision: number },
   ): Promise<{ contextRevision: number; targetDocumentId: string; cancelledRunIds: string[] }> {
     const store = this.deps.store;
-    const conversation = await store.getConversation(principal.tenantId, conversationId);
+    const conversation = await store.getConversation(conversationId);
     this.requireOwned(conversation, { kind: "internal", principal });
     await this.assertDocumentAccess(principal, body.targetDocumentId, ["ai", "write"]);
     const result = await store.bindTarget(
@@ -702,7 +683,7 @@ export class AssistantService {
     artifactIds: string[],
   ): Promise<void> {
     for (const artifactId of artifactIds) {
-      const artifact = await this.deps.store.findArtifact(conversation.tenantId, artifactId);
+      const artifact = await this.deps.store.findArtifact(artifactId);
       if (!artifact || artifact.conversationId !== conversation.id || artifact.kind !== "evidence")
         throw new DomainError("VALIDATION_ERROR", "所选资料不可用");
       const bundle = artifact.payload as EvidenceBundle;
@@ -727,10 +708,7 @@ export class AssistantService {
     expectedContextRevision: number,
     scope: ScopeSelection,
   ) {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
     if (audience.kind === "site") this.retrievalScope(audience, scope);
     const result = await this.deps.store.setScope(conversation, expectedContextRevision, scope);
@@ -748,29 +726,23 @@ export class AssistantService {
     conversationId: string,
     runId: string,
   ): Promise<Run> {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
-    const run = await this.deps.store.readRun(conversation.tenantId, runId);
+    const run = await this.deps.store.readRun(runId);
     if (!run || run.conversationId !== conversation.id)
       throw new DomainError("NOT_FOUND", "任务不存在");
-    const result = await this.deps.store.cancelRun(conversation.tenantId, runId);
+    const result = await this.deps.store.cancelRun(runId);
     this.activeRuns.get(runId)?.abort(new Error("CANCELLED"));
     return runDto(result);
   }
 
   async retryRun(audience: AssistantAudience, conversationId: string, runId: string) {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
-    const run = await this.deps.store.readRun(conversation.tenantId, runId);
+    const run = await this.deps.store.readRun(runId);
     if (!run || run.conversationId !== conversation.id)
       throw new DomainError("NOT_FOUND", "任务不存在");
-    const result = await this.deps.store.retryRun(conversation.tenantId, runId);
+    const result = await this.deps.store.retryRun(runId);
     this.kick();
     return { kind: result.kind, run: runDto(result.run) };
   }
@@ -781,12 +753,9 @@ export class AssistantService {
     approvalId: string,
     body: { decisionId: string; decision: "allow-once" | "reject" },
   ) {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
-    const runs = await this.deps.store.listActiveRuns(conversation.tenantId, conversation.id);
+    const runs = await this.deps.store.listActiveRuns(conversation.id);
     const run = runs.find((candidate) => candidate.execution?.approval?.id === approvalId);
     const approval = run?.execution?.approval;
     if (!run || !approval || approval.id !== approvalId)
@@ -806,29 +775,20 @@ export class AssistantService {
   // ------------------------------------------------------------- images
 
   async listImages(audience: AssistantAudience, conversationId: string) {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
-    return this.deps.images.list(conversation.tenantId, conversation.id);
+    return this.deps.images.list(conversation.id);
   }
 
   async refreshImage(audience: AssistantAudience, conversationId: string, jobKey: string) {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
     if (audience.kind !== "internal") throw new DomainError("FORBIDDEN", "公开会话不支持图片");
     return this.deps.images.refresh(audience.principal, conversation.id, jobKey);
   }
 
   async imageAccess(audience: AssistantAudience, conversationId: string, assetId: string) {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
     if (audience.kind !== "internal") throw new DomainError("FORBIDDEN", "公开会话不支持图片");
     return this.deps.images.access(audience.principal, conversation.id, assetId);
@@ -843,10 +803,7 @@ export class AssistantService {
     sse: SseHandle,
     signal: AbortSignal,
   ): Promise<void> {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
     const take = () => {
       const state = this.turnStates.get(conversation.id);
@@ -891,12 +848,7 @@ export class AssistantService {
       ): Promise<boolean> => {
         if (event.type !== "message.created" || event.payload.message.role !== "assistant")
           return true;
-        return this.publicRunAllowed(
-          audience.tenantId,
-          event.payload.message.runId,
-          approved,
-          artifactCache,
-        );
+        return this.publicRunAllowed(event.payload.message.runId, approved, artifactCache);
       };
       await streamConversation(
         this.deps.store,
@@ -959,12 +911,9 @@ export class AssistantService {
     conversationId: string,
     artifactId: string,
   ): Promise<ArtifactRow> {
-    const conversation = await this.deps.store.getConversation(
-      audienceTenant(audience),
-      conversationId,
-    );
+    const conversation = await this.deps.store.getConversation(conversationId);
     this.requireOwned(conversation, audience);
-    const artifact = await this.deps.store.findArtifact(conversation.tenantId, artifactId);
+    const artifact = await this.deps.store.findArtifact(artifactId);
     if (!artifact || artifact.conversationId !== conversation.id)
       throw new DomainError("NOT_FOUND", "产物不存在");
     return artifact;
@@ -1400,10 +1349,7 @@ export class AssistantService {
 
   private async verifyTurnAccess(state: TurnToolState, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    const conversation = await this.deps.store.getConversation(
-      state.conversation.tenantId,
-      state.conversation.id,
-    );
+    const conversation = await this.deps.store.getConversation(state.conversation.id);
     if (conversation.contextRevision !== state.run.context.contextRevision)
       throw new DshRuntimeError("CONTEXT_CHANGED");
     if (conversation.status !== "active")
@@ -1577,7 +1523,7 @@ export class AssistantService {
             : undefined,
       };
       this.turnStates.set(conversation.id, state);
-      const userMessage = await store.userMessageForRun(run.tenantId, run.id, run.conversationId);
+      const userMessage = await store.userMessageForRun(run.id, run.conversationId);
       const inputText = userMessage?.parts.find((part) => part.kind === "text");
       if (!inputText || inputText.kind !== "text") throw new DshRuntimeError("INVALID_INPUT");
       // The accepted create-draft command is a server fact the model cannot infer from the
@@ -1591,7 +1537,7 @@ export class AssistantService {
 
       // A create-draft retry reuses the immutable compiled draft; no second generation.
       if (context.command === "create-draft" && run.execution?.draftArtifactId) {
-        const draft = await store.findArtifact(run.tenantId, run.execution.draftArtifactId);
+        const draft = await store.findArtifact(run.execution.draftArtifactId);
         if (draft && draft.kind === "draft" && draft.state === "committed") {
           state.draftArtifactId = draft.id;
           await this.bindDraftDocument(state, draft.payload as WritingDraftPayload);
@@ -1665,7 +1611,7 @@ export class AssistantService {
     const references = state.context.referenceArtifactIds;
     if (!references?.length) return;
     for (const artifactId of references) {
-      const artifact = await this.deps.store.findArtifact(state.conversation.tenantId, artifactId);
+      const artifact = await this.deps.store.findArtifact(artifactId);
       if (!artifact || artifact.kind !== "evidence") throw new DshRuntimeError("ACCESS_REVOKED");
       const bundle = artifact.payload as EvidenceBundle;
       const docIds = documentIdsOf(bundle);
@@ -1692,7 +1638,7 @@ export class AssistantService {
     return {
       authorize: async () => {
         await this.verifyTurnAccess(state, new AbortController().signal);
-        const fresh = await store.readRun(state.run.tenantId, state.run.id);
+        const fresh = await store.readRun(state.run.id);
         if (fresh?.cancelRequested) throw new DshRuntimeError("CANCELLED");
       },
       reserveModelCall: async () => {
@@ -1791,7 +1737,7 @@ export class AssistantService {
     // create-draft: the document is created only here, atomically with the target binding.
     if (state.context.command === "create-draft") {
       if (result.status === "completed" && state.draftArtifactId) {
-        const draft = await store.findArtifact(state.run.tenantId, state.draftArtifactId);
+        const draft = await store.findArtifact(state.draftArtifactId);
         if (draft && draft.kind === "draft") {
           await this.bindDraftDocument(state, draft.payload as WritingDraftPayload);
           return;
@@ -1805,7 +1751,7 @@ export class AssistantService {
     if (answer) parts.push(...answerParts(answer));
     else if (result.resultText) parts.push({ kind: "text", text: result.resultText });
     for (const artifactId of state.proposalArtifactIds) {
-      const artifact = await store.findArtifact(state.run.tenantId, artifactId);
+      const artifact = await store.findArtifact(artifactId);
       if (artifact && artifact.kind === "proposal")
         parts.push({
           kind: "artifact",
@@ -1817,7 +1763,7 @@ export class AssistantService {
     let status = result.status;
     let errorCode = result.errorCode;
     if (status === "failed") {
-      const fresh = await store.readRun(state.run.tenantId, state.run.id);
+      const fresh = await store.readRun(state.run.id);
       if (fresh?.cancelRequested) {
         status = "cancelled";
         errorCode = undefined;
@@ -1846,7 +1792,7 @@ export class AssistantService {
     let errorCode =
       result.errorCode ?? (result.status === "completed" ? "OUTPUT_REQUIRED" : undefined);
     if (status === "failed") {
-      const fresh = await this.deps.store.readRun(state.run.tenantId, state.run.id);
+      const fresh = await this.deps.store.readRun(state.run.id);
       if (fresh?.cancelRequested) {
         status = "cancelled";
         errorCode = undefined;
@@ -1882,20 +1828,15 @@ export class AssistantService {
     const repo = store.repository;
     // Source links persist into the body (deterministic); distributability is re-checked under lock.
     const content = await this.decorateDraftContent(
-      principal.tenantId,
       draft,
       `${state.conversation.id}:${state.run.id}`,
     );
     await this.deps.db.transaction(async (tx) => {
       // Fixed lock order: admission key, conversation row, then document creation locks.
       await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`ai-admit:${state.conversation.tenantId}:${state.conversation.id}`},719202))`,
+        sql`select pg_advisory_xact_lock(hashtextextended(${`ai-admit:${state.conversation.id}`},719202))`,
       );
-      const conversation = await repo.lockConversation(
-        tx,
-        state.conversation.tenantId,
-        state.conversation.id,
-      );
+      const conversation = await repo.lockConversation(tx, state.conversation.id);
       if (!conversation) throw new DomainError("NOT_FOUND", "会话不存在");
       if (conversation.targetDocumentId)
         throw new DomainError("CONFLICT", "会话已绑定文档，不能重复创建");
@@ -1903,7 +1844,7 @@ export class AssistantService {
         throw new DomainError("CONFLICT", "上下文已更新，草稿不能绑定");
       if (conversation.status !== "active")
         throw new DomainError("AI_ACCESS_REVOKED", "会话不可继续");
-      const run = await repo.lockRun(tx, state.run.tenantId, state.run.id);
+      const run = await repo.lockRun(tx, state.run.id);
       if (
         !run ||
         run.leaseOwner !== state.leaseOwner ||
@@ -1915,8 +1856,7 @@ export class AssistantService {
       await requireWorkspaceOrganizer(tx, principal, draftInput.workspaceId);
       await this.assertDraftSourcesDistributable(tx, principal, draft);
       const created = await this.deps.drafts.createDraftInTx(tx, {
-        tenantId: principal.tenantId,
-        identityId: principal.identityId,
+        userId: principal.userId,
         title: draft.title,
         workspaceId: draftInput.workspaceId,
         content,
@@ -1944,13 +1884,12 @@ export class AssistantService {
       ];
       const staged = await repo.upsertStagedAssistant(tx, {
         id: `amsg_${run.id}`,
-        tenantId: run.tenantId,
         conversationId: run.conversationId,
         runId: run.id,
         parts,
         generationAttempt: run.attempt,
       });
-      const committed = await repo.commitMessage(tx, run.tenantId, staged.id);
+      const committed = await repo.commitMessage(tx, staged.id);
       const settled = await repo.patchRunFenced(tx, run, state.leaseOwner, {
         status: "completed",
         execution: this.executionPatch(state, {
@@ -2002,7 +1941,6 @@ export class AssistantService {
     for (const citation of draft.citations) {
       const artifact = await this.deps.store.repository.findArtifact(
         tx,
-        principal.tenantId,
         citation.evidenceArtifactId,
       );
       const bundle = artifact?.payload as EvidenceBundle | undefined;
@@ -2015,7 +1953,6 @@ export class AssistantService {
         .from(documents)
         .where(
           and(
-            eq(documents.tenantId, principal.tenantId),
             eq(documents.id, docId),
             eq(documents.status, "active"),
             documentActionSql(principal, "read"),
@@ -2035,7 +1972,7 @@ export class AssistantService {
     const store = this.deps.store;
     const code = assistantFailureCode(error, aborted);
     if (code === "PERSISTENCE_FAILED") {
-      const fresh = await store.readRun(state.run.tenantId, state.run.id);
+      const fresh = await store.readRun(state.run.id);
       if (
         !fresh ||
         fresh.leaseOwner !== store.instanceId ||
@@ -2075,9 +2012,9 @@ export class AssistantService {
     },
   ): Promise<{ applicationState: ProposalApplicationState; receipt?: StructureReceipt }> {
     const store = this.deps.store;
-    const artifact = await store.findArtifact(principal.tenantId, artifactId);
+    const artifact = await store.findArtifact(artifactId);
     if (!artifact || artifact.kind !== "proposal") throw new DomainError("NOT_FOUND", "提案不存在");
-    const conversation = await store.getConversation(principal.tenantId, artifact.conversationId);
+    const conversation = await store.getConversation(artifact.conversationId);
     this.requireOwned(conversation, { kind: "internal", principal });
     if (artifact.state !== "committed") throw new DomainError("CONFLICT", "提案尚未就绪");
     const payload = artifact.payload as WritingProposalPayload;
@@ -2113,7 +2050,6 @@ export class AssistantService {
         receipts: { ...(artifact.review?.receipts ?? {}), [body.decisionId]: fingerprint },
       };
       await store.recordProposalReview({
-        tenantId: principal.tenantId,
         artifactId,
         expectedRevision: body.revision,
         decisionId: body.decisionId,
@@ -2129,7 +2065,7 @@ export class AssistantService {
     if (!selectedIds.length) throw new DomainError("VALIDATION_ERROR", "所选段落均已有决定");
     const current = await this.deps.owner.snapshot(principal, documentId);
     const batch = this.acceptedBatch(payload, selectedIds);
-    const decorated = await this.decorateCitations(principal.tenantId, payload, batch);
+    const decorated = await this.decorateCitations(payload, batch);
     const operationId = `op_${body.decisionId.replaceAll(/[-_]/g, "").slice(0, 48)}`;
     const finalBatch: OperationBatch = {
       ...decorated,
@@ -2149,7 +2085,7 @@ export class AssistantService {
         expectedDurableSeq: current.snapshot.durableSeq,
         baseStructureRevision: current.structureRevision,
         guard: async (tx) => {
-          const locked = await store.repository.lockArtifact(tx, principal.tenantId, artifactId);
+          const locked = await store.repository.lockArtifact(tx, artifactId);
           if (!locked) throw new DomainError("NOT_FOUND", "提案不存在");
           // A receipt no longer means terminal: review is incremental. Revision fencing keeps
           // concurrent decisions from double-writing the body before the optimistic lock lands.
@@ -2171,11 +2107,7 @@ export class AssistantService {
             receipt: appliedReceipt,
           });
           if (!written) throw new DomainError("CONFLICT", "提案状态已更新，请刷新后重试");
-          const conv = await store.repository.lockConversation(
-            tx,
-            principal.tenantId,
-            conversation.id,
-          );
+          const conv = await store.repository.lockConversation(tx, conversation.id);
           if (conv)
             await store.repository.appendEvent(tx, conv, {
               eventId: randomUUID(),
@@ -2193,7 +2125,7 @@ export class AssistantService {
       })
       .catch(async (error: unknown) => {
         if (error instanceof DomainError && error.code === "CONFLICT") {
-          const fresh = await store.findArtifact(principal.tenantId, artifactId);
+          const fresh = await store.findArtifact(artifactId);
           const stillOpen =
             !!fresh &&
             allBlockIds.some(
@@ -2202,7 +2134,6 @@ export class AssistantService {
           if (stillOpen) {
             await store
               .recordProposalReview({
-                tenantId: principal.tenantId,
                 artifactId,
                 expectedRevision: fresh.reviewRevision ?? 0,
                 decisionId: body.decisionId,
@@ -2264,12 +2195,11 @@ export class AssistantService {
 
   /** Resolve citations to trusted source links (document deep links or canonical web URLs). */
   private async buildCitationLinks(
-    tenantId: string,
     citations: readonly Citation[],
   ): Promise<Map<string, { href: string; title: string }>> {
     const links = new Map<string, { href: string; title: string }>();
     for (const citation of citations) {
-      const artifact = await this.deps.store.findArtifact(tenantId, citation.evidenceArtifactId);
+      const artifact = await this.deps.store.findArtifact(citation.evidenceArtifactId);
       if (!artifact || artifact.kind !== "evidence") continue;
       const bundle = artifact.payload as EvidenceBundle;
       const item = bundle.items.find((candidate) => candidate.evidenceId === citation.evidenceId);
@@ -2351,12 +2281,11 @@ export class AssistantService {
   }
 
   private async decorateCitations(
-    tenantId: string,
     payload: WritingProposalPayload,
     batch: OperationBatch,
   ): Promise<OperationBatch> {
     if (!payload.citations.length) return batch;
-    const links = await this.buildCitationLinks(tenantId, payload.citations);
+    const links = await this.buildCitationLinks(payload.citations);
     const used: { href: string; title: string }[] = [];
     const operations = batch.operations.map((operation) => {
       if (operation.type !== "insert-block" && operation.type !== "replace-block") return operation;
@@ -2402,12 +2331,11 @@ export class AssistantService {
    * itself stays immutable; decoration is deterministic so a retry binds identical content.
    */
   private async decorateDraftContent(
-    tenantId: string,
     draft: WritingDraftPayload,
     referenceSeed: string,
   ): Promise<DocumentContent> {
     if (!draft.citations.length) return draft.content;
-    const links = await this.buildCitationLinks(tenantId, draft.citations);
+    const links = await this.buildCitationLinks(draft.citations);
     const used: { href: string; title: string }[] = [];
     const blocks = draft.content.content.map((block): DocumentBlock => {
       if (block.type !== "paragraph" && block.type !== "heading") return block;
@@ -2433,7 +2361,6 @@ export class AssistantService {
       .from(documents)
       .where(
         and(
-          eq(documents.tenantId, principal.tenantId),
           eq(documents.id, documentId),
           eq(documents.status, "active"),
           documentActionSql(principal, "write"),
@@ -2453,7 +2380,6 @@ export class AssistantService {
     for (const citation of payload.citations) {
       const artifact = await this.deps.store.repository.findArtifact(
         tx,
-        principal.tenantId,
         citation.evidenceArtifactId,
       );
       const bundle = artifact?.payload as EvidenceBundle | undefined;
@@ -2467,7 +2393,6 @@ export class AssistantService {
         .from(documents)
         .where(
           and(
-            eq(documents.tenantId, principal.tenantId),
             eq(documents.id, docId),
             eq(documents.status, "active"),
             documentActionSql(principal, "read"),
@@ -2492,7 +2417,6 @@ export class AssistantService {
         .from(documents)
         .where(
           and(
-            eq(documents.tenantId, principal.tenantId),
             eq(documents.id, documentId),
             eq(documents.status, "active"),
             documentActionSql(principal, action),
@@ -2503,24 +2427,23 @@ export class AssistantService {
     }
   }
 
-  private async principalFor(tenantId: string, identityId: string): Promise<Principal> {
+  private async principalFor(userId: number): Promise<Principal> {
     const rows = await this.deps.db
       .select({
+        identityId: identityProfiles.identityId,
         displayName: identityProfiles.displayName,
         email: identityProfiles.email,
         active: identityProfiles.active,
       })
       .from(identityProfiles)
-      .where(
-        and(eq(identityProfiles.tenantId, tenantId), eq(identityProfiles.identityId, identityId)),
-      )
+      .where(and(eq(identityProfiles.id, userId)))
       .limit(1);
     const row = rows[0];
     if (!row?.active) throw new DomainError("AI_ACCESS_REVOKED", "身份已停用");
     return {
-      tenantId,
-      identityId,
-      username: identityId,
+      userId,
+      identityId: row.identityId,
+      username: row.identityId,
       displayName: row.displayName,
       email: row.email,
       globalRoles: [],
@@ -2529,8 +2452,8 @@ export class AssistantService {
   }
 
   private async audienceFor(conversation: ConversationRow): Promise<AssistantAudience> {
-    if (conversation.identityId && !conversation.siteId) {
-      const principal = await this.principalFor(conversation.tenantId, conversation.identityId);
+    if (conversation.userId && !conversation.siteId) {
+      const principal = await this.principalFor(conversation.userId);
       return { kind: "internal", principal };
     }
     if (!conversation.siteId || !conversation.visitorId)
@@ -2538,7 +2461,6 @@ export class AssistantService {
     const approved = await this.siteApproved(conversation);
     return {
       kind: "site",
-      tenantId: conversation.tenantId,
       siteId: conversation.siteId,
       visitorId: conversation.visitorId,
       approved,
@@ -2552,7 +2474,7 @@ export class AssistantService {
     run: RunRow,
   ): Promise<{ role: "user" | "assistant"; content: string }[]> {
     const store = this.deps.store;
-    const messages = await store.listCommittedMessages(conversation.tenantId, conversation.id, 40);
+    const messages = await store.listCommittedMessages(conversation.id, 40);
     const beforeRun = messages.filter((m) => m.createdAt < run.createdAt && m.runId !== run.id);
     const turns: { role: "user" | "assistant"; content: string }[] = [];
     let bytes = 0;
@@ -2571,7 +2493,7 @@ export class AssistantService {
         ];
         let allowed = true;
         for (const artifactId of artifactIds) {
-          const artifact = await store.findArtifact(conversation.tenantId, artifactId);
+          const artifact = await store.findArtifact(artifactId);
           if (!artifact || artifact.state !== "committed") {
             allowed = false;
             break;
@@ -2599,7 +2521,7 @@ export class AssistantService {
   }
 
   /** qa-sites installs the per-site quota lookup; default keeps public traffic bounded. */
-  siteQuota: (tenantId: string, siteId: string) => Promise<number> = async () => 120;
+  siteQuota: (siteId: string) => Promise<number> = async () => 120;
 
   siteApproved: (
     conversation: ConversationRow,
@@ -2630,10 +2552,6 @@ function assistantFailureCode(error: unknown, aborted: boolean): string {
   if (error instanceof DomainError) return ASSISTANT_DOMAIN_FAILURE[error.code] ?? "MODEL_FAILED";
   if (aborted) return "CANCELLED";
   return "MODEL_FAILED";
-}
-
-function audienceTenant(audience: AssistantAudience): string {
-  return audience.kind === "internal" ? audience.principal.tenantId : audience.tenantId;
 }
 
 function documentIdsOf(bundle: EvidenceBundle): string[] {

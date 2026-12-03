@@ -54,7 +54,7 @@ export class AssetService {
     private readonly storage: AssetObjectStorage | null,
     private readonly options: {
       maxBytes: number;
-      maxTenantBytes: number;
+      maxTotalBytes: number;
       uploadTtlSeconds: number;
       accessUrlTtlSeconds: number;
       orphanRetentionSeconds: number;
@@ -84,9 +84,9 @@ export class AssetService {
       principal,
       documentId,
       file,
-      objectKey: `tenants/${principal.tenantId}/documents/${documentId}/${randomUUID()}`,
+      objectKey: `documents/${documentId}/${randomUUID()}`,
       maxBytes: this.options.maxBytes,
-      maxTenantBytes: this.options.maxTenantBytes,
+      maxTotalBytes: this.options.maxTotalBytes,
       expiresAt,
       ...(idempotencyKey
         ? {

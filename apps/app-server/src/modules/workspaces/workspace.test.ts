@@ -6,37 +6,30 @@ import { workspaceRole } from "../authorization/permissions.js";
 test("personal workspace organization belongs to its creator regardless of membership", () => {
   const workspace = {
     kind: "personal",
-    createdBy: "owner",
-    ownerIdentityId: "other",
+    createdBy: 1,
+    ownerUserId: 2,
   } as const;
-  assert.equal(workspaceRole(workspace, "owner"), "owner");
-  for (const identityId of ["creator", "other"])
+  assert.equal(workspaceRole(workspace, 1), "owner");
+  for (const userId of [3, 2])
     for (const memberRole of [undefined, "viewer", "editor", "admin"] as const)
-      assert.equal(workspaceRole(workspace, identityId, memberRole), "viewer");
-  assert.equal(workspaceRole(workspace, "creator", "admin"), "viewer");
+      assert.equal(workspaceRole(workspace, userId, memberRole), "viewer");
+  assert.equal(workspaceRole(workspace, 3, "admin"), "viewer");
   assert.equal(
-    workspaceRole({ ...workspace, createdBy: "system", ownerIdentityId: null }, "other", "admin"),
+    workspaceRole({ ...workspace, createdBy: 4, ownerUserId: null }, 2, "admin"),
     "viewer",
   );
 });
 
 test("team and legacy spaces preserve current organizational roles without claiming personal ownership", () => {
   for (const kind of ["team", "unclassified"] as const) {
-    const workspace = { kind, createdBy: "owner", ownerIdentityId: "owner" };
-    assert.equal(workspaceRole(workspace, "owner"), "owner");
-    assert.equal(workspaceRole(workspace, "other"), "viewer");
-    assert.equal(workspaceRole(workspace, "other", "admin"), "admin");
-    assert.equal(workspaceRole(workspace, "other", "editor"), "editor");
+    const workspace = { kind, createdBy: 1, ownerUserId: 1 };
+    assert.equal(workspaceRole(workspace, 1), "owner");
+    assert.equal(workspaceRole(workspace, 2), "viewer");
+    assert.equal(workspaceRole(workspace, 2, "admin"), "admin");
+    assert.equal(workspaceRole(workspace, 2, "editor"), "editor");
+    assert.equal(workspaceRole({ ...workspace, createdBy: 4, ownerUserId: null }, 2), "viewer");
     assert.equal(
-      workspaceRole({ ...workspace, createdBy: "system", ownerIdentityId: null }, "other"),
-      "viewer",
-    );
-    assert.equal(
-      workspaceRole(
-        { ...workspace, createdBy: "system", ownerIdentityId: null },
-        "other",
-        "viewer",
-      ),
+      workspaceRole({ ...workspace, createdBy: 4, ownerUserId: null }, 2, "viewer"),
       "viewer",
     );
   }

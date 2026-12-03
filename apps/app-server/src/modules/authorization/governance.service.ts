@@ -31,21 +31,15 @@ export class GovernanceService {
     const [space] = await db
       .select()
       .from(workspaces)
-      .where(
-        and(
-          eq(workspaces.tenantId, principal.tenantId),
-          eq(workspaces.id, workspaceId),
-          spaceActionSql(principal, "manage"),
-        ),
-      )
+      .where(and(eq(workspaces.id, workspaceId), spaceActionSql(principal, "manage")))
       .limit(1);
-    if (!space || (ownerOnly && space.ownerIdentityId !== principal.identityId))
+    if (!space || (ownerOnly && space.ownerUserId !== principal.userId))
       throw new DomainError("NOT_FOUND", "空间不存在或无治理权限");
     return space;
   }
   async state(principal: Principal) {
     // Only scopes the caller can currently read, including independently shared documents.
-    const ownAccessSources = sql`from document_shares s join documents d on d.tenant_id=s.tenant_id and d.id=s.document_id where d.tenant_id=${principal.tenantId} and d.workspace_id=workspaces.id and s.kind='access' and s.revoked_at is null and exists(select 1 from resource_acl a where a.tenant_id=s.tenant_id and a.source_share_id=s.id and a.identity_id=${principal.identityId})`;
+    const ownAccessSources = sql`from document_shares s join documents d on d.id=s.document_id where d.workspace_id=workspaces.id and s.kind='access' and s.revoked_at is null and exists(select 1 from resource_acl a where a.source_share_id=s.id and a.user_id=${principal.userId})`;
     return this.db
       .select({
         workspaceId: workspaces.id,
@@ -61,8 +55,7 @@ export class GovernanceService {
       .from(workspaces)
       .where(
         and(
-          eq(workspaces.tenantId, principal.tenantId),
-          sql`(${spaceActionSql(principal, "read")} or exists (select 1 from documents where documents.tenant_id = ${principal.tenantId} and documents.workspace_id = workspaces.id and ${documentActionSql(principal, "read")}))`,
+          sql`(${spaceActionSql(principal, "read")} or exists (select 1 from documents where documents.workspace_id = workspaces.id and ${documentActionSql(principal, "read")}))`,
         ),
       )
       .orderBy(asc(workspaces.id));
@@ -74,7 +67,6 @@ export class GovernanceService {
       .from(authorizationEvents)
       .where(
         and(
-          eq(authorizationEvents.tenantId, principal.tenantId),
           eq(authorizationEvents.workspaceId, workspaceId),
           before ? sql`${authorizationEvents.id} < ${before}` : undefined,
         ),
@@ -94,49 +86,42 @@ export class GovernanceService {
     input: { revision: number; offlineCacheAllowed: boolean },
   ) {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const space = await this.workspace(tx, principal, workspaceId, true);
       if (space.authorizationRevision !== input.revision)
         throw new DomainError("CONFLICT", "权限配置已变化，请刷新后重试");
       await tx
         .update(workspaces)
         .set({ offlineCacheAllowed: input.offlineCacheAllowed })
-        .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)));
+        .where(and(eq(workspaces.id, workspaceId)));
       const [updated] = await tx
         .select({ revision: workspaces.authorizationRevision })
         .from(workspaces)
-        .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)));
+        .where(and(eq(workspaces.id, workspaceId)));
       return { revision: updated!.revision };
     });
   }
   async transfer(
     principal: Principal,
     workspaceId: string,
-    input: { identityId: string; revision: number },
+    input: { userId: number; revision: number },
   ) {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const space = await this.workspace(tx, principal, workspaceId, true);
       if (space.kind !== "team")
         throw new DomainError("VALIDATION_ERROR", "仅团队空间支持所有权转移");
       if (space.authorizationRevision !== input.revision)
         throw new DomainError("CONFLICT", "空间权限已变化，请刷新后重试");
-      if (input.identityId === principal.identityId) return { ownerIdentityId: input.identityId };
+      if (input.userId === principal.userId) return { ownerUserId: input.userId };
       const [member] = await tx
-        .select({ identityId: resourceAcl.identityId })
+        .select({ userId: resourceAcl.userId })
         .from(resourceAcl)
-        .innerJoin(
-          identityProfiles,
-          and(
-            eq(identityProfiles.tenantId, resourceAcl.tenantId),
-            eq(identityProfiles.identityId, resourceAcl.identityId),
-          ),
-        )
+        .innerJoin(identityProfiles, and(eq(identityProfiles.id, resourceAcl.userId)))
         .where(
           and(
-            eq(resourceAcl.tenantId, principal.tenantId),
             eq(resourceAcl.workspaceId, workspaceId),
-            eq(resourceAcl.identityId, input.identityId),
+            eq(resourceAcl.userId, input.userId),
             eq(identityProfiles.active, true),
           ),
         )
@@ -144,60 +129,51 @@ export class GovernanceService {
       if (!member) throw new DomainError("VALIDATION_ERROR", "请选择空间内的真实成员");
       await tx
         .delete(resourceAcl)
-        .where(
-          and(
-            eq(resourceAcl.tenantId, principal.tenantId),
-            eq(resourceAcl.workspaceId, workspaceId),
-            eq(resourceAcl.identityId, input.identityId),
-          ),
-        );
+        .where(and(eq(resourceAcl.workspaceId, workspaceId), eq(resourceAcl.userId, input.userId)));
       await tx
         .insert(resourceAcl)
         .values({
-          tenantId: principal.tenantId,
           workspaceId,
-          identityId: principal.identityId,
+          userId: principal.userId,
           role: "admin",
-          createdBy: principal.identityId,
+          createdBy: principal.userId,
         })
         .onConflictDoUpdate({
-          target: [resourceAcl.tenantId, resourceAcl.workspaceId, resourceAcl.identityId],
+          target: [resourceAcl.workspaceId, resourceAcl.userId],
           set: { role: "admin" },
         });
       await tx
         .update(workspaces)
-        .set({ ownerIdentityId: input.identityId })
-        .where(and(eq(workspaces.tenantId, principal.tenantId), eq(workspaces.id, workspaceId)));
-      return { ownerIdentityId: input.identityId };
+        .set({ ownerUserId: input.userId })
+        .where(and(eq(workspaces.id, workspaceId)));
+      return { ownerUserId: input.userId };
     });
   }
   async recover(principal: Principal, documentId: string, reason: string) {
     return this.db.transaction(async (tx) => {
-      await lockKnowledgeTree(tx, principal.tenantId, principal.identityId);
+      await lockKnowledgeTree(tx, principal.userId);
       const [document] = await tx
         .select({ workspaceId: documents.workspaceId })
         .from(documents)
-        .where(and(eq(documents.tenantId, principal.tenantId), eq(documents.id, documentId)))
+        .where(and(eq(documents.id, documentId)))
         .limit(1);
       if (!document) throw new DomainError("NOT_FOUND", "文档不存在或无治理权限");
       await this.workspace(tx, principal, document.workspaceId, true);
       await tx
         .insert(resourceAcl)
         .values({
-          tenantId: principal.tenantId,
           documentId,
-          identityId: principal.identityId,
+          userId: principal.userId,
           role: "manage",
-          createdBy: principal.identityId,
+          createdBy: principal.userId,
         })
         .onConflictDoNothing();
-      await requireDocumentManager(tx, principal.tenantId, documentId);
+      await requireDocumentManager(tx, documentId);
       await tx.execute(sql`select pg_advisory_xact_lock(718270,1)`);
       await tx.insert(authorizationEvents).values({
-        tenantId: principal.tenantId,
         workspaceId: document.workspaceId,
         documentId,
-        actorId: principal.identityId,
+        actorId: principal.userId,
         operation: "document.governance-recovery",
         after: { reason },
       });
@@ -211,16 +187,10 @@ export class GovernanceService {
         roles: sql<string[]>`array(select role from (${documentRolesSql(principal)}) roles)`,
       })
       .from(documents)
-      .where(
-        and(
-          eq(documents.tenantId, principal.tenantId),
-          eq(documents.id, documentId),
-          documentActionSql(principal, "read"),
-        ),
-      )
+      .where(and(eq(documents.id, documentId), documentActionSql(principal, "read")))
       .limit(1);
     if (!document) throw new DomainError("NOT_FOUND", "文档不存在或无权访问");
-    const overrides = await loadPolicyOverrides(this.db, principal.tenantId, document.workspaceId);
+    const overrides = await loadPolicyOverrides(this.db, document.workspaceId);
     const actions = [
       ...new Set(document.roles.flatMap((role) => effectiveActions("document", role, overrides))),
     ];
@@ -233,24 +203,9 @@ export class GovernanceService {
         active: documentGrantActiveSql(undefined, true, "resource_acl"),
       })
       .from(resourceAcl)
-      .innerJoin(
-        documents,
-        and(eq(documents.tenantId, resourceAcl.tenantId), eq(documents.id, resourceAcl.documentId)),
-      )
-      .leftJoin(
-        documentShares,
-        and(
-          eq(documentShares.tenantId, resourceAcl.tenantId),
-          eq(documentShares.id, resourceAcl.sourceShareId),
-        ),
-      )
-      .where(
-        and(
-          eq(resourceAcl.tenantId, principal.tenantId),
-          eq(resourceAcl.documentId, documentId),
-          eq(resourceAcl.identityId, principal.identityId),
-        ),
-      );
+      .innerJoin(documents, and(eq(documents.id, resourceAcl.documentId)))
+      .leftJoin(documentShares, and(eq(documentShares.id, resourceAcl.sourceShareId)))
+      .where(and(eq(resourceAcl.documentId, documentId), eq(resourceAcl.userId, principal.userId)));
     return {
       roles: document.roles,
       actions: permissionActions.filter((action) => actions.includes(action)),

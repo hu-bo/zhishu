@@ -114,7 +114,6 @@ export class QaSiteService {
       .insert(qaSites)
       .values({
         id,
-        tenantId: principal.tenantId,
         ownerWorkspaceId: body.ownerWorkspaceId,
         slug: body.slug,
         name: body.name,
@@ -124,7 +123,7 @@ export class QaSiteService {
         accessMode: body.accessMode ?? "public",
         accessCodeHash,
         status: "draft",
-        createdBy: principal.identityId,
+        createdBy: principal.userId,
       })
       .returning();
     if (!row) throw new Error("QA_SITE_INSERT_FAILED");
@@ -141,7 +140,7 @@ export class QaSiteService {
     const rows = await this.deps.db
       .select()
       .from(qaSites)
-      .where(eq(qaSites.tenantId, principal.tenantId))
+
       .orderBy(sql`${qaSites.createdAt} desc`);
     const managed = new Map<string, boolean>();
     const result: QaSiteRow[] = [];
@@ -165,7 +164,7 @@ export class QaSiteService {
     const [row] = await this.deps.db
       .select()
       .from(qaSites)
-      .where(and(eq(qaSites.tenantId, principal.tenantId), eq(qaSites.id, siteId)))
+      .where(and(eq(qaSites.id, siteId)))
       .limit(1);
     if (!row) throw new DomainError("NOT_FOUND", "站点不存在");
     await this.requireManager(principal, row.ownerWorkspaceId);
@@ -177,13 +176,11 @@ export class QaSiteService {
     const sources = await this.deps.db
       .select()
       .from(qaSiteSources)
-      .where(and(eq(qaSiteSources.tenantId, site.tenantId), eq(qaSiteSources.siteId, site.id)));
+      .where(and(eq(qaSiteSources.siteId, site.id)));
     const docs = await this.deps.db
       .select()
       .from(qaSiteDocuments)
-      .where(
-        and(eq(qaSiteDocuments.tenantId, site.tenantId), eq(qaSiteDocuments.sourceId, site.id)),
-      );
+      .where(and(eq(qaSiteDocuments.sourceId, site.id)));
     return { site, sources, documents: docs };
   }
 
@@ -226,13 +223,7 @@ export class QaSiteService {
         ...(credentialChanged ? { accessRevision: site.accessRevision + 1 } : {}),
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(qaSites.tenantId, principal.tenantId),
-          eq(qaSites.id, siteId),
-          eq(qaSites.revision, body.expectedRevision),
-        ),
-      )
+      .where(and(eq(qaSites.id, siteId), eq(qaSites.revision, body.expectedRevision)))
       .returning();
     if (!rows.length) throw new DomainError("CONFLICT", "站点配置已被更新，请刷新后重试");
     if (credentialChanged) await this.revokeCredentials(site);
@@ -260,34 +251,25 @@ export class QaSiteService {
     await this.deps.db.transaction(async (tx) => {
       // Delegation requires the acting identity to manage the source space right now.
       for (const source of sources) await this.requireManager(principal, source.workspaceId, tx);
-      await tx
-        .delete(qaSiteSources)
-        .where(and(eq(qaSiteSources.tenantId, site.tenantId), eq(qaSiteSources.siteId, site.id)));
+      await tx.delete(qaSiteSources).where(and(eq(qaSiteSources.siteId, site.id)));
       for (const source of sources)
         await tx.insert(qaSiteSources).values({
           id: `src_${randomUUID().replaceAll("-", "")}`,
-          tenantId: site.tenantId,
           siteId: site.id,
           workspaceId: source.workspaceId,
           publicLabel: source.publicLabel.trim(),
-          grantedBy: principal.identityId,
+          grantedBy: principal.userId,
         });
       const bumped = await tx
         .update(qaSites)
         .set({ revision: site.revision + 1, updatedAt: new Date() })
-        .where(
-          and(
-            eq(qaSites.tenantId, site.tenantId),
-            eq(qaSites.id, site.id),
-            eq(qaSites.revision, expectedRevision),
-          ),
-        )
+        .where(and(eq(qaSites.id, site.id), eq(qaSites.revision, expectedRevision)))
         .returning({ id: qaSites.id });
       if (!bumped.length) throw new DomainError("CONFLICT", "站点配置已被更新，请刷新后重试");
     });
     // Conversation invalidation opens its own transaction: run it only after commit so a
     // rolled-back configuration change never cancels live sessions.
-    await this.invalidateSiteConversations(site.tenantId, site.id);
+    await this.invalidateSiteConversations(site.id);
     return this.get(principal, siteId);
   }
 
@@ -303,13 +285,7 @@ export class QaSiteService {
     const [source] = await this.deps.db
       .select()
       .from(qaSiteSources)
-      .where(
-        and(
-          eq(qaSiteSources.tenantId, site.tenantId),
-          eq(qaSiteSources.id, sourceId),
-          eq(qaSiteSources.siteId, site.id),
-        ),
-      )
+      .where(and(eq(qaSiteSources.id, sourceId), eq(qaSiteSources.siteId, site.id)))
       .limit(1);
     if (!source) throw new DomainError("NOT_FOUND", "来源不存在");
     await this.deps.db.transaction(async (tx) => {
@@ -322,7 +298,7 @@ export class QaSiteService {
           const [doc] = await tx
             .select({ workspaceId: documents.workspaceId })
             .from(documents)
-            .where(and(eq(documents.tenantId, site.tenantId), eq(documents.id, item.documentId)))
+            .where(and(eq(documents.id, item.documentId)))
             .limit(1);
           if (!doc || doc.workspaceId !== source.workspaceId)
             throw new DomainError("VALIDATION_ERROR", "文档不属于该来源空间");
@@ -330,23 +306,18 @@ export class QaSiteService {
             .insert(qaSiteDocuments)
             .values({
               id: `qsdoc_${randomUUID().replaceAll("-", "")}`,
-              tenantId: site.tenantId,
               sourceId: source.id,
               workspaceId: source.workspaceId,
               documentId: item.documentId,
-              approvedBy: principal.identityId,
+              approvedBy: principal.userId,
               state: "active",
             })
             .onConflictDoUpdate({
-              target: [
-                qaSiteDocuments.tenantId,
-                qaSiteDocuments.sourceId,
-                qaSiteDocuments.documentId,
-              ],
+              target: [qaSiteDocuments.sourceId, qaSiteDocuments.documentId],
               set: {
                 state: "active",
                 suspensionReason: null,
-                approvedBy: principal.identityId,
+                approvedBy: principal.userId,
                 updatedAt: new Date(),
               },
             });
@@ -360,7 +331,6 @@ export class QaSiteService {
             })
             .where(
               and(
-                eq(qaSiteDocuments.tenantId, site.tenantId),
                 eq(qaSiteDocuments.sourceId, source.id),
                 eq(qaSiteDocuments.documentId, item.documentId),
               ),
@@ -370,7 +340,6 @@ export class QaSiteService {
             .delete(qaSiteDocuments)
             .where(
               and(
-                eq(qaSiteDocuments.tenantId, site.tenantId),
                 eq(qaSiteDocuments.sourceId, source.id),
                 eq(qaSiteDocuments.documentId, item.documentId),
               ),
@@ -380,17 +349,11 @@ export class QaSiteService {
       const bumped = await tx
         .update(qaSites)
         .set({ revision: site.revision + 1, updatedAt: new Date() })
-        .where(
-          and(
-            eq(qaSites.tenantId, site.tenantId),
-            eq(qaSites.id, site.id),
-            eq(qaSites.revision, expectedRevision),
-          ),
-        )
+        .where(and(eq(qaSites.id, site.id), eq(qaSites.revision, expectedRevision)))
         .returning({ id: qaSites.id });
       if (!bumped.length) throw new DomainError("CONFLICT", "站点配置已被更新，请刷新后重试");
     });
-    await this.invalidateSiteConversations(site.tenantId, site.id);
+    await this.invalidateSiteConversations(site.id);
     return this.detail(principal, siteId);
   }
 
@@ -407,7 +370,6 @@ export class QaSiteService {
         .from(documents)
         .where(
           and(
-            eq(documents.tenantId, principal.tenantId),
             eq(documents.id, documentId),
             eq(documents.workspaceId, workspaceId),
             eq(documents.status, "active"),
@@ -447,18 +409,12 @@ export class QaSiteService {
         ...(credentialBump ? { accessRevision: site.accessRevision + 1 } : {}),
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(qaSites.tenantId, principal.tenantId),
-          eq(qaSites.id, siteId),
-          eq(qaSites.revision, expectedRevision),
-        ),
-      )
+      .where(and(eq(qaSites.id, siteId), eq(qaSites.revision, expectedRevision)))
       .returning();
     if (!rows.length) throw new DomainError("CONFLICT", "站点状态已被更新，请刷新后重试");
     if (credentialBump) {
       await this.revokeCredentials(site);
-      await this.invalidateSiteConversations(site.tenantId, site.id);
+      await this.invalidateSiteConversations(site.id);
     }
     return rows[0]!;
   }
@@ -484,7 +440,7 @@ export class QaSiteService {
     };
   }
 
-  /** Public entry paths carry no tenant: the globally unique site id resolves the tenant. */
+  /** Public entry paths resolve a site by its globally unique id. */
   async activeSiteById(siteId: string): Promise<QaSiteRow> {
     const [row] = await this.deps.db.select().from(qaSites).where(eq(qaSites.id, siteId)).limit(1);
     if (!row) throw new DomainError("NOT_FOUND", "站点不存在");
@@ -525,7 +481,7 @@ export class QaSiteService {
     const sources = await this.deps.db
       .select()
       .from(qaSiteSources)
-      .where(and(eq(qaSiteSources.tenantId, site.tenantId), eq(qaSiteSources.siteId, site.id)));
+      .where(and(eq(qaSiteSources.siteId, site.id)));
     const delegators = new Map<string, boolean>();
     const result: ApprovedSource[] = [];
     for (const source of sources) {
@@ -533,7 +489,7 @@ export class QaSiteService {
       if (valid === undefined) {
         const access = await workspaceAccess(
           this.deps.db,
-          { tenantId: site.tenantId, identityId: source.grantedBy },
+          { userId: source.grantedBy },
           source.workspaceId,
         );
         valid = access.canManage;
@@ -543,13 +499,7 @@ export class QaSiteService {
       const docs = await this.deps.db
         .select({ documentId: qaSiteDocuments.documentId })
         .from(qaSiteDocuments)
-        .where(
-          and(
-            eq(qaSiteDocuments.tenantId, site.tenantId),
-            eq(qaSiteDocuments.sourceId, source.id),
-            eq(qaSiteDocuments.state, "active"),
-          ),
-        );
+        .where(and(eq(qaSiteDocuments.sourceId, source.id), eq(qaSiteDocuments.state, "active")));
       for (const doc of docs)
         result.push({
           documentId: doc.documentId,
@@ -574,11 +524,11 @@ export class QaSiteService {
   }
 
   /** Quota lookup without the active gate: used while admitting an already-open session. */
-  async messagesPerHourFor(tenantId: string, siteId: string): Promise<number> {
+  async messagesPerHourFor(siteId: string): Promise<number> {
     const [row] = await this.deps.db
       .select({ quotaPolicy: qaSites.quotaPolicy })
       .from(qaSites)
-      .where(and(eq(qaSites.tenantId, tenantId), eq(qaSites.id, siteId)))
+      .where(and(eq(qaSites.id, siteId)))
       .limit(1);
     return (row?.quotaPolicy as { messagesPerHour?: number } | undefined)?.messagesPerHour ?? 120;
   }
@@ -592,20 +542,13 @@ export class QaSiteService {
   }
 
   /** Business-scope changes isolate affected public conversations through the shared store. */
-  private async invalidateSiteConversations(tenantId: string, siteId: string): Promise<void> {
+  private async invalidateSiteConversations(siteId: string): Promise<void> {
     const rows = await this.deps.db
       .select({ id: aiConversations.id })
       .from(aiConversations)
-      .where(
-        and(
-          eq(aiConversations.tenantId, tenantId),
-          eq(aiConversations.siteId, siteId),
-          eq(aiConversations.status, "active"),
-        ),
-      );
+      .where(and(eq(aiConversations.siteId, siteId), eq(aiConversations.status, "active")));
     if (rows.length)
       await this.deps.store.invalidateContext(
-        tenantId,
         rows.map((c) => c.id),
         "site-scope-changed",
       );
@@ -618,10 +561,7 @@ export class QaSiteService {
  */
 export async function detachDocumentFromSites(
   tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
-  tenantId: string,
   documentId: string,
 ): Promise<void> {
-  await tx
-    .delete(qaSiteDocuments)
-    .where(and(eq(qaSiteDocuments.tenantId, tenantId), eq(qaSiteDocuments.documentId, documentId)));
+  await tx.delete(qaSiteDocuments).where(and(eq(qaSiteDocuments.documentId, documentId)));
 }

@@ -69,7 +69,7 @@ export async function qaSitesRoutes(
     createdAt: z.string(),
     updatedAt: z.string(),
   });
-  // Explicit projection: QaSiteRow carries tenantId/accessCodeHash/expiresAt/createdBy,
+  // Explicit projection: QaSiteRow carries accessCodeHash/expiresAt/createdBy,
   // which must never reach an API response.
   const toView = (row: QaSiteRow) => ({
     id: row.id,
@@ -139,7 +139,7 @@ export async function qaSitesRoutes(
                 id: z.string(),
                 workspaceId: z.string(),
                 publicLabel: z.string(),
-                grantedBy: z.string(),
+                grantedBy: z.number().int().positive().max(2147483647),
               }),
             ),
             documents: z.array(
@@ -703,16 +703,14 @@ async function siteAudience(
   if (internal)
     return {
       kind: "site",
-      tenantId: site.tenantId,
       siteId: site.id,
-      visitorId: `preview_${internal.identityId}`,
+      visitorId: `preview_${internal.userId}`,
       approved,
       accessRevision: site.accessRevision,
       internal,
     };
   return {
     kind: "site",
-    tenantId: site.tenantId,
     siteId: site.id,
     visitorId: visitorId ?? "anonymous",
     approved,

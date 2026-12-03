@@ -1,5 +1,7 @@
 # editor-collaboration 设计规划
 
+当前协同票据 `subject` 为本地数字用户 ID，不再携带 `tenantId`；刷新票据必须保持同一用户、文档和代次，服务端逐次复核当前授权。
+
 状态：M2 实现中。Provider 决策、短时会话授权、PostgreSQL 持久化、服务端结构命令和 app-web 协同编辑器已实现；正常保存、数据库中断恢复、内容重载、双端结构冲突及正文/结构命令提交后进程崩溃恢复已通过。双客户端 Presence 身份覆盖、离开清理、断线续票和票据过期续期已在真实 Hocuspocus 会话验收。其余 M2 生命周期与集成验收仍待完成。[返回文档地图](../README.md)。服务端配套见 [app-server](../apps/app-server.md)。
 
 ## 1. 产品职责与依赖

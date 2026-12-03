@@ -67,13 +67,13 @@ async function main(): Promise<void> {
     let appliedCount = 0;
     for (const target of selected) {
       const principal: Principal = {
-        identityId: target.createdBy,
-        tenantId: target.tenantId,
-        username: target.createdBy,
+        userId: target.createdBy,
+        identityId: target.identityId,
+        username: target.identityId,
         displayName: "Integrity repair",
         email: "",
         globalRoles: [],
-        active: true,
+        active: target.active,
       };
       const inspection = await service.repairDuplicateBlockIds(principal, target.id, false);
       if (inspection.status === "clean") {

@@ -1,3 +1,3 @@
 export type CollaborationSessionRevoker = {
-  revokeDocumentSessions(documentId: string, generationId: string, identityId?: string): void;
+  revokeDocumentSessions(documentId: string, generationId: string, userId?: number): void;
 };

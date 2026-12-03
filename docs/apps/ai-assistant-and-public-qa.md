@@ -1,5 +1,7 @@
 # DSH 插件化助手、独立创作与对外问答技术设计
 
+2026-12-03 当前模型为单公司：移除 `tenantId`；内部会话通过数字 `userId` 关联本地用户，Casdoor `identity_id` 仅在身份投影中保存。会话/Run/来源复合外键和当前权限复核继续生效。下文涉及租户的旧阶段描述按此调整。
+
 ## 当前入口
 
 工作台 `/ai` 的问答、调研和创作共用一个助手会话。明确提交创建草稿命令后，服务端在同一事务创建文档并绑定会话，页面展开编辑器。后续建议通过正文提案与协同结构操作提交，通过 durable ack 确认保存。
@@ -370,6 +372,8 @@ AI 原生完成、证据就绪、产品消息提交、文档初始化、用户�
 临时迁移工具不进入应用启动、包公开 exports 或生产请求链路。已发布 SQL migration 作为历史链保留，不回写和删除；旧 AI wire format 不因此进入运行时联合解析。
 
 ## 13. 零兼容与去冗余的交付标准
+
+现行 Schema、API 与运行时不再保留旧会话 `purpose/origin` 模型。旧 0046 迁移曾将 origin 导出为一次性 `legacy_ai_conversation_origins` 审计表；该表没有当前业务读写入口，由 `0002_retire_ai_origin_audit` 显式删除。新库不创建它，当前会话、消息、产物和回执继续保存在统一 `ai_*` 表中。
 
 恢复 dsh-agent/ai-runtime/ai-plugins 名称后，要检查实际实现和公开出口，而不是继续使用当前“出现这三个包名就失败”的黑名单。现有 [独立消费检查](../../scripts/ai-package-consumer-check.mjs) 与 [模块边界检查](../../apps/app-server/src/modules/module-boundaries.test.ts) 必须同步改为验证新职责和禁用旧协议。
 

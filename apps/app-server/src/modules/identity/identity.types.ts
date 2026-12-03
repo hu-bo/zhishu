@@ -1,6 +1,5 @@
-export type Principal = {
+export type AuthenticatedIdentity = {
   identityId: string;
-  tenantId: string;
   username: string;
   displayName: string;
   email: string;
@@ -8,6 +7,10 @@ export type Principal = {
   active: boolean;
 };
 
+export type Principal = AuthenticatedIdentity & { userId: number };
+
 export interface PrincipalAuthenticator {
-  authenticate(authorization: string | undefined): Principal | null | Promise<Principal | null>;
+  authenticate(
+    authorization: string | undefined,
+  ): AuthenticatedIdentity | null | Promise<AuthenticatedIdentity | null>;
 }

@@ -11,13 +11,13 @@ export const workspaceSchema = z
     id: workspaceIdSchema,
     name: z.string(),
     kind: z.enum(["personal", "team", "unclassified"]),
-    personalOwnerId: z.string().nullable(),
-    ownerIdentityId: z.string().nullable(),
+    personalOwnerId: z.number().int().positive().max(2147483647).nullable(),
+    ownerUserId: z.number().int().positive().max(2147483647).nullable(),
     authorizationRevision: z.number().int().positive(),
     offlineCacheAllowed: z.boolean(),
     icon: z.string().nullable(),
     description: z.string(),
-    createdBy: z.string(),
+    createdBy: z.number().int().positive().max(2147483647),
     rootCatalogId: catalogIdSchema,
     documentCount: z.number().int().nonnegative(),
     memberCount: z.number().int().nonnegative(),
@@ -42,7 +42,7 @@ export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
 export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceSchema>;
 export const workspaceMemberParamsSchema = workspaceParamsSchema
   .extend({
-    identityId: z.string().trim().min(1).max(200),
+    userId: z.coerce.number().int().positive().max(2147483647),
   })
   .strict();
 export const setWorkspaceMemberSchema = z
@@ -53,7 +53,7 @@ export const setWorkspaceMemberSchema = z
   .strict();
 export const workspaceMemberSchema = z
   .object({
-    identityId: z.string(),
+    userId: z.number().int().positive().max(2147483647),
     displayName: z.string(),
     email: z.string(),
     role: z.enum(["owner", "admin", "editor", "viewer"]),

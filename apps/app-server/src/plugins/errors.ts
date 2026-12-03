@@ -39,8 +39,7 @@ export function registerErrorHandlers(app: FastifyInstance): void {
         request.log.info(
           {
             event: "authorization-denied",
-            tenantId: request.principal.tenantId,
-            actorId: request.principal.identityId,
+            actorId: request.principal.userId,
             operation: request.routeOptions.url,
             code: error.code,
           },
