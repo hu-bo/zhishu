@@ -57,7 +57,7 @@ export function createLogger(
         filename: service,
         size: "20M",
         interval: "1d",
-        retentionDays: 30,
+        retentionDays: 7,
         stdout: true,
       },
     }),

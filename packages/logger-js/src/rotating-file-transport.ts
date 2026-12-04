@@ -15,11 +15,11 @@ export type RotatingFileTransportOptions = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-// Rotated names keep the creation-time UTC timestamp, matching the previous transport's `iso` format
-// (app-YYYYMMDDHHMMSS.log). rfs starts the per-period index at 1, so only suffix it on collisions.
+// Rotated names keep the creation-time UTC date (app-YYYYMMDD.log). Size rotations within one day
+// share that date; rfs starts the per-period index at 1, so only suffix it on collisions.
 function rotatedFileName(base: string, time?: number | Date | null, index?: number | null): string {
   if (!time) return `${base}.log`;
-  const stamp = new Date(time).toISOString().replace(/[-:T]/g, "").split(".")[0];
+  const stamp = new Date(time).toISOString().replace(/[-:T]/g, "").slice(0, 8);
   const suffix = index == null || index <= 1 ? "" : `-${index}`;
   return `${base}-${stamp}${suffix}.log`;
 }
@@ -58,7 +58,7 @@ export default function rotatingFileTransport(options: RotatingFileTransportOpti
     filename = "app",
     size = "20M",
     interval = "1d",
-    retentionDays = 30,
+    retentionDays = 7,
     stdout = false,
   } = options;
 

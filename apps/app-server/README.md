@@ -53,7 +53,8 @@ mock 模式用 `POST /api/auth/mock/login` 签发进程内的 8 小时 token，`
 ```powershell
 pnpm --filter '@zhishu/app-server...' --filter '@zhishu/app-web...' build
 node apps/app-server/dist/src/scripts/startup-probe.js
-pnpm --dir apps/app-server db:migrate
+# 本轮按空库重建：先删除旧表再执行 db:push；常规增量发布使用 db:migrate
+pnpm --dir apps/app-server db:push
 pnpm --dir apps/app-server start
 ```
 
@@ -63,15 +64,15 @@ pnpm --dir apps/app-server start
 - 将 `COLLABORATION_PUBLIC_URL` 转发至 WebSocket 端口，转发升级请求并保留浏览器 Origin。新建文档后用两个会话检查实时同步和已保存状态。
 - `/health/live` 检查 HTTP 服务，`/health/ready` 检查数据库连接。配置 `METRICS_BEARER_TOKEN` 后，使用该 token 读取 `/metrics`。Swagger UI 可通过 `SWAGGER_UI_ENABLED` 关闭。
 
-| 现象                                     | 先检查                                                                                        |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Vite 代理报连接失败                      | API 是否启动、`PORT` 与 `API_PROXY_TARGET` 是否一致                                           |
-| 启动报 `authorization_events` 等表不存在 | 在服务端实际连接的数据库上执行 `pnpm --dir apps/app-server db:migrate`；普通启动不会自动迁移  |
-| 能打开工作台，正文连不上                 | 协同端口、对外 WS/WSS 地址、升级代理和允许的浏览器 origin                                     |
-| 切换版本时协同启动失败                   | 上一个 owner 是否已释放 PostgreSQL 协同锁                                                     |
-| 上传报告预检失败                         | 存储 public endpoint、HTTPS 和桶 CORS                                                         |
-| 登录回调失败                             | 前端认证模式、Auth Service 可达性、回调登记和 CORS                                            |
-| 资料问答提示索引不可用                   | Embedding 配置、Qdrant 集合和索引状态。见 [知识索引排错](../../docs/packages/rag.md#索引排错) |
+| 现象                                     | 先检查                                                                                                                                                                                                    |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Vite 代理报连接失败                      | API 是否启动、`PORT` 与 `API_PROXY_TARGET` 是否一致                                                                                                                                                       |
+| 启动报 `authorization_events` 等表不存在 | 本轮 migration 已压缩为空库初始化，`db:migrate` 不能升级既有旧库（重放会报表已存在）。按上文"当前数据库模型"：停止服务、删除旧表后在目标库执行 `pnpm --dir apps/app-server db:push`；普通启动不会自动建表 |
+| 能打开工作台，正文连不上                 | 协同端口、对外 WS/WSS 地址、升级代理和允许的浏览器 origin                                                                                                                                                 |
+| 切换版本时协同启动失败                   | 上一个 owner 是否已释放 PostgreSQL 协同锁                                                                                                                                                                 |
+| 上传报告预检失败                         | 存储 public endpoint、HTTPS 和桶 CORS                                                                                                                                                                     |
+| 登录回调失败                             | 前端认证模式、Auth Service 可达性、回调登记和 CORS                                                                                                                                                        |
+| 资料问答提示索引不可用                   | Embedding 配置、Qdrant 集合和索引状态。见 [知识索引排错](../../docs/packages/rag.md#索引排错)                                                                                                             |
 
 ## 开发与验证
 
